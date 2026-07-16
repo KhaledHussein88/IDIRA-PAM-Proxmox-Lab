@@ -3,6 +3,30 @@
 All notable changes to this project are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versioning is [Semantic Versioning](https://semver.org/).
 
+## [2.0.0] - 2026-07-17
+
+### Changed
+- **Ported the entire lab from VMware Workstation Pro to Proxmox VE.** This is a breaking change to the config schema and helper module surface — see Migration notes below.
+- `Helpers/VMwareHelper.psm1` replaced by `Helpers/ProxmoxHelper.psm1`: VM lifecycle (create/clone/start/stop/snapshot/delete), QEMU Guest Agent-based guest exec and file transfer, and Windows setup/OOBE polling, all via the Proxmox REST API (API token auth) instead of `vmrun`/VIX.
+- `Helpers/GuestHelper.psm1` and `Helpers/CyberArkHelper.psm1` — `-VMXPath` (string) parameters replaced with `-Vmid` (int); VMs are now identified by Proxmox vmid, not a `.vmx` file path.
+- `Scripts/01-CreateBaseVM.ps1` — builds the Windows Server base template on Proxmox: SATA disk + e1000 NIC (so Windows Setup needs no injected drivers, same rationale as the VMware version's SATA choice), autounattend ISO built locally then uploaded to Proxmox storage, QEMU Guest Agent installed from `virtio-win.iso` (mounted as a second CD-ROM) in place of VMware Tools.
+- `Scripts/02-09`, `Teardown.ps1` — mechanical port of VM addressing (clone via Proxmox API, resize via config API instead of VMX text editing, guest scripts via Guest Agent exec) with no change to CyberArk installation logic.
+- `Scripts/10-CreatePTAVM.ps1` / `Scripts/12-CreatePSMPVM.ps1` — Rocky Linux VMs now use **QEMU direct kernel boot** (`-kernel`/`-initrd`/`-append inst.ks=cdrom`), extracted from the Rocky Linux ISO and staged on the Proxmox node over SSH, replacing the old `WScript.Shell` isolinux keystroke-injection hack (which only worked because VMware Workstation has a GUI window to send keys into). Kickstart now ends with `poweroff` instead of `reboot` so the host detects install completion via VM power state alone, then clears the boot override and restarts normally into the installed OS from disk — fully headless throughout, no console interaction at any point.
+- `Scripts/11-InstallPTA-Primary.ps1` / `11-InstallPTA-Secondary.ps1` / `13-InstallPSMP.ps1` / `Configure-PTACertificates.ps1` / `Configure-VaultSyslogToPTA.ps1` — Linux-side install steps are unchanged (pure SSH), Windows-side VM lookups (e.g. COMP01 cert import) now go through the Proxmox API.
+- `Deploy-Lab.ps1`, `Setup-Lab.ps1` — orchestrator text and the config wizard now target Proxmox connection settings (API URL, node, token, storage, bridge) instead of VMware Workstation paths.
+- `Config/LabConfig.psd1` — `VMware` block replaced by `Proxmox` block (`ApiUrl`, `Node`, `TokenId`, `TokenSecret`, `DiskStorage`, `IsoStorage`, `Bridge`, `TemplateFolder`, `TemplateName`, `SshHost`/`SshUser`/`SshKeyPath`/`PxebootPath` for the kickstart direct-kernel-boot flow); added `ISOs.VirtioWin`.
+- `Templates/unattend-base.xml` — VMware Tools first-logon install step replaced with QEMU Guest Agent (from `virtio-win.iso`).
+
+### Added
+- `Helpers/ProxmoxHelper.psm1` functions: `Initialize-ProxmoxHelper`, `Invoke-ProxmoxAPI`, `Wait-ProxmoxTask`, `Get-NextVmid`, `Get-LabVMByName`, `Import-ProxmoxISO`, `New-LabVM`, `New-LabLinuxVM`, `New-LabVMFromTemplate`, `Start-LabVM`, `Stop-LabVM`, `Restart-LabVM`, `Remove-LabVM`, `New-LabVMSnapshot`, `Restore-LabVMSnapshot`, `Remove-AllLabVMSnapshots`, `Get-RunningLabVMs`, `Add-LabVMDisk`, `Set-LabVMResources`, `Set-LabVMCDRom`, `Wait-LabVMReady`, `Get-LabVMIPAddress`, `Invoke-LabVMGuestExec`, `Copy-FileToLabVM`, `Copy-FileFromLabVM`, `Invoke-LabVMPowerShell`, `Test-LabVMSetupComplete`, `Wait-LabVMSetupComplete`, `Send-ProxmoxNodeFile`, `Invoke-ProxmoxNodeSSH`, `Set-LabVMBootArgs`, `Clear-LabVMBootArgs`, `Get-LabVMPowerState`, `Wait-LabVMStopped`.
+- `qemu-guest-agent` added to the PTA01/PSMP01 kickstart `%packages` (enabled in `%post`) — not required by the creation scripts themselves (which use SSH-based readiness polling, unchanged from the VMware version) but available for other Proxmox tooling.
+- README: new "Direct Kernel Boot Prerequisites (PTA / PSMP)" section documenting the SSH-to-node requirement; Proxmox-specific prerequisites, config table, and script docs throughout.
+
+### Migration notes
+- `Config/LabConfig.psd1` needs its `Proxmox` block filled in (API URL, node, token, storage, bridge) before running any script — see README Configuration section.
+- `10-CreatePTAVM.ps1`/`12-CreatePSMPVM.ps1` additionally need SSH access to the Proxmox node itself (`Proxmox.SshHost`/`SshUser`/`SshKeyPath`), separate from the API token.
+- `Config/DeployedVMs.xml` now stores `name -> vmid` instead of `name -> vmxPath`; delete any existing file from a prior VMware-based run before redeploying.
+
 ## [1.4.0] - 2026-07-04
 
 ### Added
@@ -65,6 +89,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); version
 - Master orchestrator `Deploy-Lab.ps1` with per-step execution.
 - Teardown script and helper modules.
 
+[2.0.0]: #200---2026-07-17
 [1.4.0]: #140---2026-07-04
 [1.3.0]: #130---2026-07-04
 [1.2.0]: #120---2026-07-04
