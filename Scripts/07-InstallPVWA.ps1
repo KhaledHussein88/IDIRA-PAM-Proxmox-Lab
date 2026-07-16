@@ -15,19 +15,19 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
-Import-Module "$PSScriptRoot\..\Helpers\VMwareHelper.psm1" -Force
+Import-Module "$PSScriptRoot\..\Helpers\ProxmoxHelper.psm1" -Force
 Import-Module "$PSScriptRoot\..\Helpers\GuestHelper.psm1" -Force
 
 $Config   = Import-PowerShellDataFile $ConfigPath
 $CAConfig = Import-PowerShellDataFile "$PSScriptRoot\..\Config\CyberArkConfig.psd1"
-Initialize-VMwareHelper -Config $Config.VMware
+Initialize-ProxmoxHelper -Config $Config.Proxmox
 
 $deployedVMs = Import-Clixml "$PSScriptRoot\..\Config\DeployedVMs.xml"
 
 $pvwaVM  = $Config.VMs | Where-Object { $_.Role -contains 'PVWA' -or $_.Role -eq 'PVWA' }
-$pvwaVMX = $deployedVMs[$pvwaVM.Name]
+$pvwaVmid = $deployedVMs[$pvwaVM.Name]
 
-if (-not $pvwaVMX) { throw "$($pvwaVM.Name) not found in DeployedVMs.xml" }
+if (-not $pvwaVmid) { throw "$($pvwaVM.Name) not found in DeployedVMs.xml" }
 
 $guestUser = "$($Config.Domain.NetBIOSName)\$($Config.Domain.DomainAdminUser)"
 $guestPass = $Config.Domain.DomainAdminPass
@@ -37,7 +37,7 @@ Write-Host ("=" * 60) -ForegroundColor Cyan
 Write-Host "Installing CyberArk PVWA on $($pvwaVM.Name)" -ForegroundColor Cyan
 Write-Host ("=" * 60) -ForegroundColor Cyan
 
-Wait-LabVMReady -VMXPath $pvwaVMX
+Wait-LabVMReady -Vmid $pvwaVmid
 
 # ================================================================
 # Pre-flight: Ensure VAULT01 is on and port 1858 reachable
@@ -45,15 +45,15 @@ Wait-LabVMReady -VMXPath $pvwaVMX
 Write-Host "`n[Pre-flight] Ensuring Vault is reachable on $($CAConfig.Vault.VaultAddress):$($CAConfig.Vault.VaultPort)..." -ForegroundColor Yellow
 
 $vaultVM  = $Config.VMs | Where-Object { $_.Role -eq 'Vault' -or $_.Role -contains 'Vault' }
-$vaultVMX = $deployedVMs[$vaultVM.Name]
+$vaultVmid = $deployedVMs[$vaultVM.Name]
 
-Wait-LabVMReady -VMXPath $vaultVMX
+Wait-LabVMReady -Vmid $vaultVmid
 
 # Poll port 1858 from within the PVWA VM
 $deadline = (Get-Date).AddSeconds(300)
 $reached  = $false
 while ((Get-Date) -lt $deadline) {
-    $tcpCheck = Invoke-LabVMPowerShell -VMXPath $pvwaVMX -GuestUser $guestUser -GuestPassword $guestPass -NoThrow -ScriptBlock @"
+    $tcpCheck = Invoke-LabVMPowerShell -Vmid $pvwaVmid -GuestUser $guestUser -GuestPassword $guestPass -NoThrow -ScriptBlock @"
 `$tcp = Test-NetConnection -ComputerName '$($CAConfig.Vault.VaultAddress)' ``
     -Port $($CAConfig.Vault.VaultPort) -WarningAction SilentlyContinue -InformationLevel Quiet
 if (`$tcp) { exit 0 } else { exit 1 }
@@ -76,17 +76,17 @@ $pvwaHostDir = Join-Path $mediaBase $Config.CyberArkMedia.PVWAFolder
 
 # Shared helper: run a guest call; on failure fetch the newest error_*.log and throw
 function Invoke-GuestStep {
-    param($VMXPath, $GuestUser, $GuestPassword, $ScriptBlock, $Label)
-    $r = Invoke-LabVMPowerShell -VMXPath $VMXPath -GuestUser $GuestUser `
+    param($Vmid, $GuestUser, $GuestPassword, $ScriptBlock, $Label)
+    $r = Invoke-LabVMPowerShell -Vmid $Vmid -GuestUser $GuestUser `
              -GuestPassword $GuestPassword -ScriptBlock $ScriptBlock -NoThrow
     if ($r.ExitCode -ne 0) {
         $ts  = Get-Date -Format 'yyyyMMdd_HHmmss'
         $dir = "$PSScriptRoot\..\Logs"
         New-Item -Path $dir -ItemType Directory -Force | Out-Null
-        # Fetch the newest timestamped error log written by the VMwareHelper wrapper
+        # Fetch the newest timestamped error log written by the ProxmoxHelper wrapper
         $hostLog = "$dir\pvwa_${Label}_error_$ts.log"
         try {
-            $latestLog = Invoke-LabVMPowerShell -VMXPath $VMXPath -GuestUser $GuestUser `
+            $latestLog = Invoke-LabVMPowerShell -Vmid $Vmid -GuestUser $GuestUser `
                 -GuestPassword $GuestPassword -NoThrow -ScriptBlock @'
 $f = Get-ChildItem 'C:\LabSetup\Logs' -Filter 'error_*.log' -ErrorAction SilentlyContinue |
      Sort-Object LastWriteTime | Select-Object -Last 1
@@ -94,7 +94,7 @@ if ($f) { Write-Output $f.FullName } else { Write-Output '' }
 '@
             $guestLog = "$($latestLog.StdOut)".Trim()
             if ($guestLog) {
-                Copy-FileFromLabVM -VMXPath $VMXPath -GuestPath $guestLog `
+                Copy-FileFromLabVM -Vmid $Vmid -GuestPath $guestLog `
                     -HostPath $hostLog -GuestUser $GuestUser -GuestPassword $GuestPassword | Out-Null
                 Write-Host "`n=== Guest error ($Label) ===" -ForegroundColor Yellow
                 Get-Content $hostLog | Write-Host
@@ -106,7 +106,7 @@ if ($f) { Write-Output $f.FullName } else { Write-Output '' }
 
 # Skip zip transfer/expand if installer is already extracted from a previous run
 Write-Host "  Checking if installer already extracted..." -ForegroundColor DarkGray
-$alreadyExtracted = Invoke-LabVMPowerShell -VMXPath $pvwaVMX -GuestUser $guestUser `
+$alreadyExtracted = Invoke-LabVMPowerShell -Vmid $pvwaVmid -GuestUser $guestUser `
     -GuestPassword $guestPass -NoThrow -ScriptBlock @'
 if (Test-Path 'C:\CyberArkInstall\PVWA\InstallationAutomation') { exit 0 } else { exit 1 }
 '@
@@ -114,7 +114,7 @@ if (Test-Path 'C:\CyberArkInstall\PVWA\InstallationAutomation') { exit 0 } else 
 if ($alreadyExtracted.ExitCode -eq 0) {
     Write-Host "  [SKIP] Installer already extracted on guest" -ForegroundColor Yellow
 } else {
-    Invoke-GuestStep -VMXPath $pvwaVMX -GuestUser $guestUser -GuestPassword $guestPass `
+    Invoke-GuestStep -Vmid $pvwaVmid -GuestUser $guestUser -GuestPassword $guestPass `
         -Label "mkdir" -ScriptBlock @'
 New-Item -Path 'C:\CyberArkInstall\PVWA' -ItemType Directory -Force | Out-Null
 Write-Host 'Guest directories created'
@@ -126,7 +126,7 @@ Write-Host 'Guest directories created'
         Compress-Archive -Path "$pvwaHostDir\*" -DestinationPath $pvwaZip -Force
         $zipSizeMB = [math]::Round((Get-Item $pvwaZip).Length / 1MB, 1)
         Write-Host "  Transferring PVWA installer ($zipSizeMB MB)..." -ForegroundColor DarkGray
-        Copy-FileToLabVM -VMXPath $pvwaVMX -HostPath $pvwaZip `
+        Copy-FileToLabVM -Vmid $pvwaVmid -HostPath $pvwaZip `
             -GuestPath 'C:\Windows\Temp\PVWAInstall.zip' `
             -GuestUser $guestUser -GuestPassword $guestPass | Out-Null
     } finally {
@@ -134,7 +134,7 @@ Write-Host 'Guest directories created'
     }
 
     Write-Host "  Expanding PVWA installer on guest..." -ForegroundColor DarkGray
-    Invoke-GuestStep -VMXPath $pvwaVMX -GuestUser $guestUser -GuestPassword $guestPass `
+    Invoke-GuestStep -Vmid $pvwaVmid -GuestUser $guestUser -GuestPassword $guestPass `
         -Label "expand" -ScriptBlock @'
 Expand-Archive 'C:\Windows\Temp\PVWAInstall.zip' 'C:\CyberArkInstall\PVWA' -Force
 Remove-Item 'C:\Windows\Temp\PVWAInstall.zip' -Force -ErrorAction SilentlyContinue
@@ -165,7 +165,7 @@ if (-not (Test-Path $autoDir)) {
 # Invoke-GuestStep is defined in Step 1 above and reused here
 
 Write-Host "  Checking for existing PVWA installation..." -ForegroundColor DarkGray
-$installState = Invoke-LabVMPowerShell -VMXPath $pvwaVMX -GuestUser $guestUser `
+$installState = Invoke-LabVMPowerShell -Vmid $pvwaVmid -GuestUser $guestUser `
     -GuestPassword $guestPass -NoThrow -ScriptBlock @'
 $svc   = Get-Service 'CyberArk Scheduled Tasks' -ErrorAction SilentlyContinue
 $creds = Get-ChildItem 'C:\CyberArk\Password Vault Web Access\Vault' -Filter '*Parm.ini' -ErrorAction SilentlyContinue
@@ -180,7 +180,7 @@ if ($installState.ExitCode -eq 0) {
     Write-Host "  [INFO] PVWA installed but not registered - running Registration + Hardening only" -ForegroundColor Yellow
 
     Write-Host "  [Setup] Patching registration config..." -ForegroundColor DarkGray
-    Invoke-GuestStep -VMXPath $pvwaVMX -GuestUser $guestUser -GuestPassword $guestPass `
+    Invoke-GuestStep -Vmid $pvwaVmid -GuestUser $guestUser -GuestPassword $guestPass `
         -Label "setup" -ScriptBlock @"
 $findAutoDir
 
@@ -209,7 +209,7 @@ if (Test-Path `$regConfig) {
 "@
 
     Write-Host "  [3/4] Registering PVWA with Vault..." -ForegroundColor DarkGray
-    Invoke-GuestStep -VMXPath $pvwaVMX -GuestUser $guestUser -GuestPassword $guestPass `
+    Invoke-GuestStep -Vmid $pvwaVmid -GuestUser $guestUser -GuestPassword $guestPass `
         -Label "registration" -ScriptBlock @"
 $findAutoDir
 Set-Location "`$autoDir\Registration"
@@ -223,7 +223,7 @@ Write-Host '[OK] Registration complete'
     # dependents are still running. Pre-stop W3SVC/WAS, then run hardening in a
     # background job with a 120-second timeout so a stuck HTTP stop cannot hang deploy.
     Write-Host "  [4/4] Applying security hardening (IIS header suppression, TLS, etc.)..." -ForegroundColor DarkGray
-    Invoke-LabVMPowerShell -VMXPath $pvwaVMX -GuestUser $guestUser -GuestPassword $guestPass `
+    Invoke-LabVMPowerShell -Vmid $pvwaVmid -GuestUser $guestUser -GuestPassword $guestPass `
         -NoThrow -ScriptBlock @"
 $findAutoDir
 
@@ -255,7 +255,7 @@ Write-Host '[OK] Hardening complete'
 } else {
     # Step 2a: Patch registration config
     Write-Host "  [Setup] Patching registration config..." -ForegroundColor DarkGray
-    Invoke-GuestStep -VMXPath $pvwaVMX -GuestUser $guestUser -GuestPassword $guestPass `
+    Invoke-GuestStep -Vmid $pvwaVmid -GuestUser $guestUser -GuestPassword $guestPass `
         -Label "setup" -ScriptBlock @"
 $findAutoDir
 
@@ -285,7 +285,7 @@ if (Test-Path `$regConfig) {
 
     # Step 2b: Prerequisites (IIS, .NET, Windows features)
     Write-Host "  [1/4] Installing IIS, .NET and Windows prerequisites (may take 5-10 min)..." -ForegroundColor DarkGray
-    Invoke-GuestStep -VMXPath $pvwaVMX -GuestUser $guestUser -GuestPassword $guestPass `
+    Invoke-GuestStep -Vmid $pvwaVmid -GuestUser $guestUser -GuestPassword $guestPass `
         -Label "prerequisites" -ScriptBlock @"
 $findAutoDir
 Set-Location `$autoDir
@@ -296,7 +296,7 @@ Write-Host '[OK] Prerequisites complete'
     Write-Host "  [1/4] Prerequisites complete" -ForegroundColor Green
 
     Write-Host "  [2/4] Running PVWA installer (10-20 min, please wait)..." -ForegroundColor DarkGray
-    Invoke-GuestStep -VMXPath $pvwaVMX -GuestUser $guestUser -GuestPassword $guestPass `
+    Invoke-GuestStep -Vmid $pvwaVmid -GuestUser $guestUser -GuestPassword $guestPass `
         -Label "installation" -ScriptBlock @"
 $findAutoDir
 Set-Location "`$autoDir\Installation"
@@ -308,7 +308,7 @@ Write-Host '[OK] Installation complete'
 
     # Step 2d: Registration
     Write-Host "  [3/4] Registering PVWA with Vault..." -ForegroundColor DarkGray
-    Invoke-GuestStep -VMXPath $pvwaVMX -GuestUser $guestUser -GuestPassword $guestPass `
+    Invoke-GuestStep -Vmid $pvwaVmid -GuestUser $guestUser -GuestPassword $guestPass `
         -Label "registration" -ScriptBlock @"
 $findAutoDir
 Set-Location "`$autoDir\Registration"
@@ -323,7 +323,7 @@ Write-Host '[OK] Registration complete'
     # dependents are still running. Pre-stop W3SVC/WAS, then run hardening in a
     # background job with a 120-second timeout so a stuck HTTP stop cannot hang deploy.
     Write-Host "  [4/4] Applying security hardening (IIS header suppression, TLS, etc.)..." -ForegroundColor DarkGray
-    Invoke-LabVMPowerShell -VMXPath $pvwaVMX -GuestUser $guestUser -GuestPassword $guestPass `
+    Invoke-LabVMPowerShell -Vmid $pvwaVmid -GuestUser $guestUser -GuestPassword $guestPass `
         -NoThrow -ScriptBlock @"
 $findAutoDir
 
@@ -361,7 +361,7 @@ Write-Host "  [OK] PVWA installed" -ForegroundColor Green
 # ================================================================
 Write-Host "`n[Step 3] Verifying PVWA installation..." -ForegroundColor Yellow
 
-Invoke-LabVMPowerShell -VMXPath $pvwaVMX -GuestUser $guestUser -GuestPassword $guestPass -ScriptBlock @'
+Invoke-LabVMPowerShell -Vmid $pvwaVmid -GuestUser $guestUser -GuestPassword $guestPass -ScriptBlock @'
 $svc = Get-Service 'CyberArk Scheduled Tasks' -ErrorAction SilentlyContinue
 if ($svc) {
     Write-Host "[OK] $($svc.DisplayName): $($svc.Status)" -ForegroundColor Green
@@ -404,7 +404,7 @@ try {
 
 
 # Create shortcut on COMP01 guest desktop (Public Desktop = visible to all users)
-Invoke-GuestStep -VMXPath $pvwaVMX -GuestUser $guestUser -GuestPassword $guestPass `
+Invoke-GuestStep -Vmid $pvwaVmid -GuestUser $guestUser -GuestPassword $guestPass `
     -Label "desktop-shortcut" -ScriptBlock @"
 `$url  = 'https://comp01.$($Config.Domain.Name)/PasswordVault/v10/logon/cyberark'
 `$path = 'C:\Users\Public\Desktop\PVWA - CyberArk Lab.url'

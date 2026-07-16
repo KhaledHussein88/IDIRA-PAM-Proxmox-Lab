@@ -54,11 +54,11 @@ if (-not (Get-Command scp.exe -ErrorAction SilentlyContinue)) {
     throw "scp.exe not found. Enable Windows Optional Feature 'OpenSSH Client' in Settings."
 }
 
-Import-Module "$PSScriptRoot\..\Helpers\VMwareHelper.psm1" -Force
+Import-Module "$PSScriptRoot\..\Helpers\ProxmoxHelper.psm1" -Force
 
 $Config   = Import-PowerShellDataFile $ConfigPath
 $CAConfig = Import-PowerShellDataFile "$PSScriptRoot\..\Config\CyberArkConfig.psd1"
-Initialize-VMwareHelper -Config $Config.VMware
+Initialize-ProxmoxHelper -Config $Config.Proxmox
 
 $allPTAVMs = @($Config.VMs | Where-Object { $_.Role -eq 'PTA' -or $_.Role -contains 'PTA' })
 if (-not $allPTAVMs) { throw "No VM with Role 'PTA' found in LabConfig.psd1" }
@@ -75,9 +75,8 @@ Write-Host ("=" * 60) -ForegroundColor Cyan
 
 # Verify all VMs exist before starting
 foreach ($vm in $ptaVMs) {
-    $vmx = Join-Path $Config.VMware.DefaultVMFolder "$($vm.Name)\$($vm.Name).vmx"
-    if (-not (Test-Path $vmx)) {
-        throw "$($vm.Name) VMX not found at '$vmx' - run 10-CreatePTAVM.ps1 first"
+    if (-not (Get-LabVMByName -VMName $vm.Name)) {
+        throw "$($vm.Name) not found on Proxmox node $($Config.Proxmox.Node) - run 10-CreatePTAVM.ps1 first"
     }
 }
 
@@ -99,7 +98,6 @@ if (-not (Test-Path $labKeyPath)) {
 $labPubKey = Get-Content "$labKeyPath.pub" -Raw
 
 foreach ($ptaVM in $ptaVMs) {
-    $ptaVMX    = Join-Path $Config.VMware.DefaultVMFolder "$($ptaVM.Name)\$($ptaVM.Name).vmx"
     $ptaIP     = $ptaVM.IPAddress
     $ptaPort   = $CAConfig.PTA.APIPort
 
@@ -788,13 +786,14 @@ if ($certCheck.Output -match 'exists') {
 # that callback fails with CAWS00001E and PTA shows as "Disconnected".
 Write-Host "  [6g] Importing PTA SSL cert into COMP01 Windows Trusted Root..." -ForegroundColor DarkGray
 
-$comp01VM  = $Config.VMs | Where-Object { $_.Role -contains 'PVWA' -or $_.Role -contains 'CPM' } | Select-Object -First 1
-$comp01Vmx = if ($comp01VM) { Join-Path $Config.VMware.DefaultVMFolder "$($comp01VM.Name)\$($comp01VM.Name).vmx" } else { $null }
+$comp01VM   = $Config.VMs | Where-Object { $_.Role -contains 'PVWA' -or $_.Role -contains 'CPM' } | Select-Object -First 1
+$comp01Item = if ($comp01VM) { Get-LabVMByName -VMName $comp01VM.Name } else { $null }
+$comp01Vmid = if ($comp01Item) { [int]$comp01Item.vmid } else { $null }
 $winAdmin  = $Config.LocalAdmin.Username
 $winPass   = $Config.LocalAdmin.Password
 
-if (-not $comp01VM -or -not (Test-Path $comp01Vmx)) {
-    Write-Warning "COMP01 VMX not found -- skipping PTA cert import. CAWS00001E will occur until cert is imported manually."
+if (-not $comp01VM -or -not $comp01Vmid) {
+    Write-Warning "COMP01 not found on Proxmox -- skipping PTA cert import. CAWS00001E will occur until cert is imported manually."
 } else {
     # 1. Fetch PTA's TLS cert from port 8443 via openssl on PTA01
     $ptaCertFetch = Invoke-PTASSH -Command "openssl s_client -connect localhost:$ptaPort </dev/null 2>/dev/null | openssl x509 -outform DER > /tmp/pta_cert.der && echo pta_cert_saved || echo pta_cert_failed" -NoThrow
@@ -816,11 +815,11 @@ if (-not $comp01VM -or -not (Test-Path $comp01Vmx)) {
         if ($scpExit -eq 0 -and (Test-Path $ptaCertLocal)) {
             # 3. Copy cert into COMP01 guest
             $guestCertPath = "C:\Windows\Temp\pta01_cert.der"
-            Copy-FileToLabVM -VMXPath $comp01Vmx -HostPath $ptaCertLocal `
+            Copy-FileToLabVM -Vmid $comp01Vmid -HostPath $ptaCertLocal `
                 -GuestPath $guestCertPath -GuestUser $winAdmin -GuestPassword $winPass
 
             # 4. Import into LocalMachine\Root via X509Store API (reliable, waits for completion)
-            $importResult = Invoke-LabVMPowerShell -VMXPath $comp01Vmx `
+            $importResult = Invoke-LabVMPowerShell -Vmid $comp01Vmid `
                 -GuestUser $winAdmin -GuestPassword $winPass -NoThrow -ScriptBlock @"
 `$cert  = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2('$guestCertPath')
 `$store = New-Object System.Security.Cryptography.X509Certificates.X509Store('Root','LocalMachine')

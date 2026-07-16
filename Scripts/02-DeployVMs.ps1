@@ -9,73 +9,64 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
-Import-Module "$PSScriptRoot\..\Helpers\VMwareHelper.psm1" -Force
+Import-Module "$PSScriptRoot\..\Helpers\ProxmoxHelper.psm1" -Force
 Import-Module "$PSScriptRoot\..\Helpers\GuestHelper.psm1" -Force
 
 $Config = Import-PowerShellDataFile $ConfigPath
-Initialize-VMwareHelper -Config $Config.VMware
+Initialize-ProxmoxHelper -Config $Config.Proxmox
 $windowsVMs = $Config.VMs | Where-Object { $_.OS -ne 'RockyLinux9' }
 
-$templateVMX = Join-Path $Config.VMware.DefaultVMFolder "$($Config.VMware.TemplateName)\$($Config.VMware.TemplateName).vmx"
-
-if (-not (Test-Path $templateVMX)) {
+$templateVM = Get-LabVMByName -VMName $Config.Proxmox.TemplateName
+if (-not $templateVM) {
     throw "Template VM not found. Run 01-CreateBaseVM.ps1 first."
 }
+$templateVmid = [int]$templateVM.vmid
 
 Write-Host ("=" * 60) -ForegroundColor Cyan
 Write-Host "Deploying Lab VMs from Template" -ForegroundColor Cyan
 Write-Host ("=" * 60) -ForegroundColor Cyan
 
-# Track deployed VMs
+# Track deployed VMs (name -> vmid)
 $deployedVMs = @{}
 
 foreach ($vm in $windowsVMs) {
     Write-Host "`n[Deploying $($vm.Name) - $($vm.Description)]" -ForegroundColor Yellow
 
     # Clone from template
-    $vmxPath = New-LabVMFromTemplate `
-        -TemplateVMXPath $templateVMX `
+    $vmid = New-LabVMFromTemplate `
+        -TemplateVmid $templateVmid `
         -NewVMName $vm.Name `
         -CloneType "full" `
         -SnapshotName "CleanInstall"
 
-    # Adjust resources
-    $vmxContent = Get-Content $vmxPath
-    $vmxContent = $vmxContent | ForEach-Object {
-        if ($_ -match '^numvcpus') { "numvcpus = `"$($vm.CPUs)`"" }
-        elseif ($_ -match '^cpuid\.coresPerSocket') { "cpuid.coresPerSocket = `"$($vm.CPUs)`"" }
-        elseif ($_ -match '^memsize') { "memsize = `"$($vm.MemoryMB)`"" }
-        else { $_ }
-    }
-    Set-Content -Path $vmxPath -Value $vmxContent
+    # Adjust resources - straight through the config API, no VMX file to edit
+    Set-LabVMResources -Vmid $vmid -CPUs $vm.CPUs -MemoryMB $vm.MemoryMB
 
     # Start VM
-    Start-LabVM -VMXPath $vmxPath -NoGUI
-    $deployedVMs[$vm.Name] = $vmxPath
+    Start-LabVM -Vmid $vmid
+    $deployedVMs[$vm.Name] = $vmid
 
-    Write-Host "Started: $($vm.Name)" -ForegroundColor Green
+    Write-Host "Started: $($vm.Name) (vmid $vmid)" -ForegroundColor Green
 }
 
 # Wait for all VMs to be ready
 Write-Host "`nWaiting for all VMs to boot..." -ForegroundColor Cyan
 foreach ($vm in $windowsVMs) {
-    $vmxPath = $deployedVMs[$vm.Name]
-    Wait-LabVMReady -VMXPath $vmxPath -TimeoutSeconds 600 `
-        -GuestUser $Config.LocalAdmin.Username -GuestPassword $Config.LocalAdmin.Password
+    Wait-LabVMReady -Vmid $deployedVMs[$vm.Name] -TimeoutSeconds 600
 }
 
 # Configure each VM
 foreach ($vm in $windowsVMs) {
-    $vmxPath = $deployedVMs[$vm.Name]
+    $vmid = $deployedVMs[$vm.Name]
     Write-Host "`nConfiguring: $($vm.Name)" -ForegroundColor Yellow
 
     # Set computer name
-    Set-GuestComputerName -VMXPath $vmxPath -ComputerName $vm.Name `
+    Set-GuestComputerName -Vmid $vmid -ComputerName $vm.Name `
         -GuestUser $Config.LocalAdmin.Username `
         -GuestPassword $Config.LocalAdmin.Password
 
     # Set static IP
-    Set-GuestStaticIP -VMXPath $vmxPath `
+    Set-GuestStaticIP -Vmid $vmid `
         -IPAddress $vm.IPAddress `
         -SubnetMask $Config.Network.SubnetMask `
         -Gateway $Config.Network.Gateway `
@@ -84,24 +75,23 @@ foreach ($vm in $windowsVMs) {
         -GuestPassword $Config.LocalAdmin.Password
 
     # Enable WinRM
-    Enable-GuestWinRM -VMXPath $vmxPath `
+    Enable-GuestWinRM -Vmid $vmid `
         -GuestUser $Config.LocalAdmin.Username `
         -GuestPassword $Config.LocalAdmin.Password
 
     # Disable firewall (lab only!)
-    Disable-GuestFirewall -VMXPath $vmxPath `
+    Disable-GuestFirewall -Vmid $vmid `
         -GuestUser $Config.LocalAdmin.Username `
         -GuestPassword $Config.LocalAdmin.Password
 
     Write-Host "  Rebooting $($vm.Name) for hostname change..." -ForegroundColor DarkGray
-    Restart-LabVM -VMXPath $vmxPath
+    Restart-LabVM -Vmid $vmid
 }
 
 # Wait for all reboots
 Start-Sleep -Seconds 30
 foreach ($vm in $windowsVMs) {
-    Wait-LabVMReady -VMXPath $deployedVMs[$vm.Name] -TimeoutSeconds 300 `
-        -GuestUser $Config.LocalAdmin.Username -GuestPassword $Config.LocalAdmin.Password
+    Wait-LabVMReady -Vmid $deployedVMs[$vm.Name] -TimeoutSeconds 300
 }
 
 # Sysprep non-DC VMs to generate unique machine SIDs.
@@ -120,7 +110,7 @@ if ($sysprepVMs) {
     $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
 
     foreach ($vm in $sysprepVMs) {
-        $vmxPath = $deployedVMs[$vm.Name]
+        $vmid = $deployedVMs[$vm.Name]
         Write-Host "  Launching sysprep on $($vm.Name)..." -ForegroundColor Yellow
 
         # Minimal sysprep unattend: sets hostname and admin password for OOBE.
@@ -208,25 +198,18 @@ if ($sysprepVMs) {
         [System.IO.File]::WriteAllText($localUnattendPath, $sysprepUnattend, $utf8NoBom)
 
         try {
-            Copy-FileToLabVM -VMXPath $vmxPath `
+            Copy-FileToLabVM -Vmid $vmid `
                 -HostPath $localUnattendPath `
-                -GuestPath 'C:\Windows\System32\Sysprep\sysprep_unattend.xml' `
-                -GuestUser $Config.LocalAdmin.Username `
-                -GuestPassword $Config.LocalAdmin.Password
+                -GuestPath 'C:\Windows\System32\Sysprep\sysprep_unattend.xml'
 
-            # Use /shutdown (not /reboot) so the VM powers off cleanly.
-            # The host then calls Start-LabVM so vmrun owns the next boot event,
-            # which is required for getGuestIPAddress / VGAuth to work reliably.
-            # -noWait returns immediately; sysprep runs and shuts the VM down on its own.
-            Invoke-VMRun -Arguments @(
-                "-gu", $Config.LocalAdmin.Username,
-                "-gp", $Config.LocalAdmin.Password,
-                "runProgramInGuest", "`"$vmxPath`"",
-                "-noWait",
+            # Fire-and-forget: sysprep runs and shuts the VM down on its own.
+            # The host then calls Start-LabVM so we own the next boot event,
+            # which is required for the guest agent to report a network interface reliably.
+            Invoke-LabVMGuestExec -Vmid $vmid -NoWait -Command @(
                 "C:\Windows\System32\Sysprep\sysprep.exe",
                 "/generalize", "/oobe", "/shutdown",
                 "/unattend:C:\Windows\System32\Sysprep\sysprep_unattend.xml"
-            ) -NoThrow -TimeoutSeconds 30
+            )
         } finally {
             Remove-Item $localUnattendPath -Force -ErrorAction SilentlyContinue
         }
@@ -238,23 +221,20 @@ if ($sysprepVMs) {
     Start-Sleep -Seconds 300
 
     foreach ($vm in $sysprepVMs) {
-        $vmxPath = $deployedVMs[$vm.Name]
+        $vmid = $deployedVMs[$vm.Name]
 
         # Boot the VM now that sysprep has shut it down.
-        # vmrun owns this start event, so getGuestIPAddress and VGAuth work correctly.
         Write-Host "  Starting $($vm.Name) for OOBE..." -ForegroundColor Yellow
-        Start-LabVM -VMXPath $vmxPath -NoGUI
+        Start-LabVM -Vmid $vmid
 
         Write-Host "  Waiting for $($vm.Name) to complete OOBE..." -ForegroundColor DarkGray
-        Wait-LabVMReady -VMXPath $vmxPath -TimeoutSeconds 900 `
-            -GuestUser $Config.LocalAdmin.Username -GuestPassword $Config.LocalAdmin.Password
-        Wait-LabVMSetupComplete -VMXPath $vmxPath -TimeoutSeconds 900 `
-            -GuestUser $Config.LocalAdmin.Username -GuestPassword $Config.LocalAdmin.Password
+        Wait-LabVMReady -Vmid $vmid -TimeoutSeconds 900
+        Wait-LabVMSetupComplete -Vmid $vmid -TimeoutSeconds 900
         Write-Host "  $($vm.Name) back online - re-applying network config..." -ForegroundColor DarkGray
 
         # Re-apply static IP, WinRM, and firewall: sysprep OOBE can reset DHCP on
         # the adapter even though registry-based static config usually survives.
-        Set-GuestStaticIP -VMXPath $vmxPath `
+        Set-GuestStaticIP -Vmid $vmid `
             -IPAddress $vm.IPAddress `
             -SubnetMask $Config.Network.SubnetMask `
             -Gateway $Config.Network.Gateway `
@@ -262,11 +242,11 @@ if ($sysprepVMs) {
             -GuestUser $Config.LocalAdmin.Username `
             -GuestPassword $Config.LocalAdmin.Password
 
-        Enable-GuestWinRM -VMXPath $vmxPath `
+        Enable-GuestWinRM -Vmid $vmid `
             -GuestUser $Config.LocalAdmin.Username `
             -GuestPassword $Config.LocalAdmin.Password
 
-        Disable-GuestFirewall -VMXPath $vmxPath `
+        Disable-GuestFirewall -Vmid $vmid `
             -GuestUser $Config.LocalAdmin.Username `
             -GuestPassword $Config.LocalAdmin.Password
 
@@ -284,5 +264,5 @@ $deployedVMs.GetEnumerator() | ForEach-Object {
 }
 Write-Host $("=" * 60) -ForegroundColor Green
 
-# Save VM paths for subsequent scripts
+# Save VM ids for subsequent scripts
 $deployedVMs | Export-Clixml "$PSScriptRoot\..\Config\DeployedVMs.xml"

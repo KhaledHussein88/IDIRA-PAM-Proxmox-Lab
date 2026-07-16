@@ -15,19 +15,19 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
-Import-Module "$PSScriptRoot\..\Helpers\VMwareHelper.psm1" -Force
+Import-Module "$PSScriptRoot\..\Helpers\ProxmoxHelper.psm1" -Force
 Import-Module "$PSScriptRoot\..\Helpers\GuestHelper.psm1" -Force
 
 $Config   = Import-PowerShellDataFile $ConfigPath
 $CAConfig = Import-PowerShellDataFile "$PSScriptRoot\..\Config\CyberArkConfig.psd1"
-Initialize-VMwareHelper -Config $Config.VMware
+Initialize-ProxmoxHelper -Config $Config.Proxmox
 
 $deployedVMs = Import-Clixml "$PSScriptRoot\..\Config\DeployedVMs.xml"
 
 $compVM  = $Config.VMs | Where-Object { $_.Role -contains 'CPM' -or $_.Role -eq 'CPM' }
-$compVMX = $deployedVMs[$compVM.Name]
+$compVmid = $deployedVMs[$compVM.Name]
 
-if (-not $compVMX) { throw "$($compVM.Name) not found in DeployedVMs.xml" }
+if (-not $compVmid) { throw "$($compVM.Name) not found in DeployedVMs.xml" }
 
 $guestUser = "$($Config.Domain.NetBIOSName)\$($Config.Domain.DomainAdminUser)"
 $guestPass = $Config.Domain.DomainAdminPass
@@ -37,7 +37,7 @@ Write-Host ("=" * 60) -ForegroundColor Cyan
 Write-Host "Installing CyberArk CPM on $($compVM.Name)" -ForegroundColor Cyan
 Write-Host ("=" * 60) -ForegroundColor Cyan
 
-Wait-LabVMReady -VMXPath $compVMX
+Wait-LabVMReady -Vmid $compVmid
 
 # ================================================================
 # Pre-flight: Ensure VAULT01 is on and port 1858 reachable
@@ -45,15 +45,15 @@ Wait-LabVMReady -VMXPath $compVMX
 Write-Host "`n[Pre-flight] Ensuring Vault is reachable on $($CAConfig.Vault.VaultAddress):$($CAConfig.Vault.VaultPort)..." -ForegroundColor Yellow
 
 $vaultVM  = $Config.VMs | Where-Object { $_.Role -eq 'Vault' -or $_.Role -contains 'Vault' }
-$vaultVMX = $deployedVMs[$vaultVM.Name]
+$vaultVmid = $deployedVMs[$vaultVM.Name]
 
-Wait-LabVMReady -VMXPath $vaultVMX
+Wait-LabVMReady -Vmid $vaultVmid
 
 # Poll port 1858 from within COMP01
 $deadline = (Get-Date).AddSeconds(300)
 $reached  = $false
 while ((Get-Date) -lt $deadline) {
-    $tcpCheck = Invoke-LabVMPowerShell -VMXPath $compVMX -GuestUser $guestUser -GuestPassword $guestPass -NoThrow -ScriptBlock @"
+    $tcpCheck = Invoke-LabVMPowerShell -Vmid $compVmid -GuestUser $guestUser -GuestPassword $guestPass -NoThrow -ScriptBlock @"
 `$tcp = Test-NetConnection -ComputerName '$($CAConfig.Vault.VaultAddress)' ``
     -Port $($CAConfig.Vault.VaultPort) -WarningAction SilentlyContinue -InformationLevel Quiet
 if (`$tcp) { exit 0 } else { exit 1 }
@@ -76,8 +76,8 @@ $cpmHostDir = Join-Path $mediaBase $Config.CyberArkMedia.CPMFolder
 
 # Shared helper: run a guest call; on failure fetch the newest error_*.log and throw
 function Invoke-GuestStep {
-    param($VMXPath, $GuestUser, $GuestPassword, $ScriptBlock, $Label)
-    $r = Invoke-LabVMPowerShell -VMXPath $VMXPath -GuestUser $GuestUser `
+    param($Vmid, $GuestUser, $GuestPassword, $ScriptBlock, $Label)
+    $r = Invoke-LabVMPowerShell -Vmid $Vmid -GuestUser $GuestUser `
              -GuestPassword $GuestPassword -ScriptBlock $ScriptBlock -NoThrow
     if ($r.ExitCode -ne 0) {
         $ts  = Get-Date -Format 'yyyyMMdd_HHmmss'
@@ -85,7 +85,7 @@ function Invoke-GuestStep {
         New-Item -Path $dir -ItemType Directory -Force | Out-Null
         $hostLog = "$dir\cpm_${Label}_error_$ts.log"
         try {
-            $latestLog = Invoke-LabVMPowerShell -VMXPath $VMXPath -GuestUser $GuestUser `
+            $latestLog = Invoke-LabVMPowerShell -Vmid $Vmid -GuestUser $GuestUser `
                 -GuestPassword $GuestPassword -NoThrow -ScriptBlock @'
 $f = Get-ChildItem 'C:\LabSetup\Logs' -Filter 'error_*.log' -ErrorAction SilentlyContinue |
      Sort-Object LastWriteTime | Select-Object -Last 1
@@ -93,7 +93,7 @@ if ($f) { Write-Output $f.FullName } else { Write-Output '' }
 '@
             $guestLog = "$($latestLog.StdOut)".Trim()
             if ($guestLog) {
-                Copy-FileFromLabVM -VMXPath $VMXPath -GuestPath $guestLog `
+                Copy-FileFromLabVM -Vmid $Vmid -GuestPath $guestLog `
                     -HostPath $hostLog -GuestUser $GuestUser -GuestPassword $GuestPassword | Out-Null
                 Write-Host "`n=== Guest error ($Label) ===" -ForegroundColor Yellow
                 Get-Content $hostLog | Write-Host
@@ -105,7 +105,7 @@ if ($f) { Write-Output $f.FullName } else { Write-Output '' }
 
 # Skip zip transfer/expand if installer is already extracted from a previous run
 Write-Host "  Checking if installer already extracted..." -ForegroundColor DarkGray
-$alreadyExtracted = Invoke-LabVMPowerShell -VMXPath $compVMX -GuestUser $guestUser `
+$alreadyExtracted = Invoke-LabVMPowerShell -Vmid $compVmid -GuestUser $guestUser `
     -GuestPassword $guestPass -NoThrow -ScriptBlock @'
 if (Test-Path 'C:\CyberArkInstall\CPM\InstallationAutomation') { exit 0 } else { exit 1 }
 '@
@@ -113,7 +113,7 @@ if (Test-Path 'C:\CyberArkInstall\CPM\InstallationAutomation') { exit 0 } else {
 if ($alreadyExtracted.ExitCode -eq 0) {
     Write-Host "  [SKIP] Installer already extracted on guest" -ForegroundColor Yellow
 } else {
-    Invoke-GuestStep -VMXPath $compVMX -GuestUser $guestUser -GuestPassword $guestPass `
+    Invoke-GuestStep -Vmid $compVmid -GuestUser $guestUser -GuestPassword $guestPass `
         -Label "mkdir" -ScriptBlock @'
 New-Item -Path 'C:\CyberArkInstall\CPM' -ItemType Directory -Force | Out-Null
 Write-Host 'Guest directories created'
@@ -125,7 +125,7 @@ Write-Host 'Guest directories created'
         Compress-Archive -Path "$cpmHostDir\*" -DestinationPath $cpmZip -Force
         $zipSizeMB = [math]::Round((Get-Item $cpmZip).Length / 1MB, 1)
         Write-Host "  Transferring CPM installer ($zipSizeMB MB)..." -ForegroundColor DarkGray
-        Copy-FileToLabVM -VMXPath $compVMX -HostPath $cpmZip `
+        Copy-FileToLabVM -Vmid $compVmid -HostPath $cpmZip `
             -GuestPath 'C:\Windows\Temp\CPMInstall.zip' `
             -GuestUser $guestUser -GuestPassword $guestPass | Out-Null
     } finally {
@@ -133,7 +133,7 @@ Write-Host 'Guest directories created'
     }
 
     Write-Host "  Expanding CPM installer on guest..." -ForegroundColor DarkGray
-    Invoke-GuestStep -VMXPath $compVMX -GuestUser $guestUser -GuestPassword $guestPass `
+    Invoke-GuestStep -Vmid $compVmid -GuestUser $guestUser -GuestPassword $guestPass `
         -Label "expand" -ScriptBlock @'
 Expand-Archive 'C:\Windows\Temp\CPMInstall.zip' 'C:\CyberArkInstall\CPM' -Force
 Remove-Item 'C:\Windows\Temp\CPMInstall.zip' -Force -ErrorAction SilentlyContinue
@@ -162,7 +162,7 @@ if (-not (Test-Path $autoDir)) {
 '@
 
 Write-Host "  Checking for existing CPM installation..." -ForegroundColor DarkGray
-$installState = Invoke-LabVMPowerShell -VMXPath $compVMX -GuestUser $guestUser `
+$installState = Invoke-LabVMPowerShell -Vmid $compVmid -GuestUser $guestUser `
     -GuestPassword $guestPass -NoThrow -ScriptBlock @'
 $svc   = Get-Service 'CyberArk Password Manager' -ErrorAction SilentlyContinue
 $creds = Get-ChildItem 'C:\Program Files (x86)\CyberArk\Password Manager\Vault' -Filter '*Parm.ini' -ErrorAction SilentlyContinue
@@ -177,7 +177,7 @@ if ($installState.ExitCode -eq 0) {
     Write-Host "  [INFO] CPM installed but not registered - running Registration + Hardening only" -ForegroundColor Yellow
 
     Write-Host "  [Setup] Patching registration config..." -ForegroundColor DarkGray
-    Invoke-GuestStep -VMXPath $compVMX -GuestUser $guestUser -GuestPassword $guestPass `
+    Invoke-GuestStep -Vmid $compVmid -GuestUser $guestUser -GuestPassword $guestPass `
         -Label "setup" -ScriptBlock @"
 $findAutoDir
 
@@ -206,7 +206,7 @@ if (Test-Path `$regConfig) {
 "@
 
     Write-Host "  [3/4] Registering CPM with Vault..." -ForegroundColor DarkGray
-    Invoke-GuestStep -VMXPath $compVMX -GuestUser $guestUser -GuestPassword $guestPass `
+    Invoke-GuestStep -Vmid $compVmid -GuestUser $guestUser -GuestPassword $guestPass `
         -Label "registration" -ScriptBlock @"
 $findAutoDir
 Set-Location "`$autoDir\Registration"
@@ -217,7 +217,7 @@ Write-Host '[OK] Registration complete'
     Write-Host "  [3/4] Registration complete" -ForegroundColor Green
 
     Write-Host "  [4/4] Applying security hardening..." -ForegroundColor DarkGray
-    Invoke-LabVMPowerShell -VMXPath $compVMX -GuestUser $guestUser -GuestPassword $guestPass `
+    Invoke-LabVMPowerShell -Vmid $compVmid -GuestUser $guestUser -GuestPassword $guestPass `
         -NoThrow -ScriptBlock @"
 $findAutoDir
 Set-Location `$autoDir
@@ -229,7 +229,7 @@ Write-Host '[OK] Hardening complete'
 } else {
     # Step 2a: Patch registration config
     Write-Host "  [Setup] Patching registration config..." -ForegroundColor DarkGray
-    Invoke-GuestStep -VMXPath $compVMX -GuestUser $guestUser -GuestPassword $guestPass `
+    Invoke-GuestStep -Vmid $compVmid -GuestUser $guestUser -GuestPassword $guestPass `
         -Label "setup" -ScriptBlock @"
 $findAutoDir
 
@@ -259,7 +259,7 @@ if (Test-Path `$regConfig) {
 
     # Step 2b: Prerequisites
     Write-Host "  [1/4] Installing CPM prerequisites (may take 5-10 min)..." -ForegroundColor DarkGray
-    Invoke-GuestStep -VMXPath $compVMX -GuestUser $guestUser -GuestPassword $guestPass `
+    Invoke-GuestStep -Vmid $compVmid -GuestUser $guestUser -GuestPassword $guestPass `
         -Label "prerequisites" -ScriptBlock @"
 $findAutoDir
 Set-Location `$autoDir
@@ -271,7 +271,7 @@ Write-Host '[OK] Prerequisites complete'
 
     # Step 2c: CPM Installer
     Write-Host "  [2/4] Running CPM installer (10-20 min, please wait)..." -ForegroundColor DarkGray
-    Invoke-GuestStep -VMXPath $compVMX -GuestUser $guestUser -GuestPassword $guestPass `
+    Invoke-GuestStep -Vmid $compVmid -GuestUser $guestUser -GuestPassword $guestPass `
         -Label "installation" -ScriptBlock @"
 $findAutoDir
 Set-Location "`$autoDir\Installation"
@@ -283,7 +283,7 @@ Write-Host '[OK] Installation complete'
 
     # Step 2d: Registration
     Write-Host "  [3/4] Registering CPM with Vault..." -ForegroundColor DarkGray
-    Invoke-GuestStep -VMXPath $compVMX -GuestUser $guestUser -GuestPassword $guestPass `
+    Invoke-GuestStep -Vmid $compVmid -GuestUser $guestUser -GuestPassword $guestPass `
         -Label "registration" -ScriptBlock @"
 $findAutoDir
 Set-Location "`$autoDir\Registration"
@@ -295,7 +295,7 @@ Write-Host '[OK] Registration complete'
 
     # Step 2e: Hardening
     Write-Host "  [4/4] Applying security hardening..." -ForegroundColor DarkGray
-    Invoke-LabVMPowerShell -VMXPath $compVMX -GuestUser $guestUser -GuestPassword $guestPass `
+    Invoke-LabVMPowerShell -Vmid $compVmid -GuestUser $guestUser -GuestPassword $guestPass `
         -NoThrow -ScriptBlock @"
 $findAutoDir
 Set-Location `$autoDir
@@ -313,7 +313,7 @@ Write-Host "  [OK] CPM installed" -ForegroundColor Green
 # ================================================================
 Write-Host "`n[Step 3] Verifying CPM installation..." -ForegroundColor Yellow
 
-Invoke-LabVMPowerShell -VMXPath $compVMX -GuestUser $guestUser -GuestPassword $guestPass -ScriptBlock @'
+Invoke-LabVMPowerShell -Vmid $compVmid -GuestUser $guestUser -GuestPassword $guestPass -ScriptBlock @'
 $svc = Get-Service 'CyberArk Password Manager' -ErrorAction SilentlyContinue
 if ($svc) {
     Write-Host "[OK] $($svc.DisplayName): $($svc.Status)" -ForegroundColor Green

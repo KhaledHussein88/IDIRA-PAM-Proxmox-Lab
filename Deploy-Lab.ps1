@@ -2,7 +2,7 @@
 .SYNOPSIS
     Master CyberArk Lab Deployment Orchestrator
 .DESCRIPTION
-    Deploys a complete CyberArk self-hosted environment on VMware Workstation Pro.
+    Deploys a complete CyberArk self-hosted environment on Proxmox VE.
 .PARAMETER Steps
     Specify which steps to run. Default: All
 .EXAMPLE
@@ -35,7 +35,7 @@ if ($Help) {
     $stepInfo = [ordered]@{
         "All"              = "Base lab: Prerequisites through PSMInstall (no PTA/PSMP)"
         "Full"             = "Everything: base lab + PTA + PSMP in one command"
-        "Prerequisites"    = "Verify host requirements (vmrun.exe, ISOs, installer media)"
+        "Prerequisites"    = "Verify host requirements (Proxmox API, ISOs, installer media)"
         "BaseVM"           = "Create Windows Server 2022 template VM (sysprepped, snapshotted)"
         "DeployVMs"        = "Clone DC01, VAULT01, COMP01 from template; set IPs, hostnames, WinRM"
         "DomainController" = "Promote DC01: AD DS, DNS zone cyberark.lab"
@@ -75,7 +75,7 @@ $startTime = Get-Date
 # Banner
 Write-Host ""
 Write-Host "CyberArk Self-Hosted Lab Deployment" -ForegroundColor Cyan
-Write-Host "VMware Workstation Pro + PowerShell" -ForegroundColor Cyan
+Write-Host "Proxmox VE + PowerShell" -ForegroundColor Cyan
 Write-Host ""
 
 # Validate config exists
@@ -85,13 +85,13 @@ if (-not (Test-Path $ConfigPath)) {
 
 $Config = Import-PowerShellDataFile $ConfigPath
 Write-Host "Configuration loaded from: $ConfigPath" -ForegroundColor DarkGray
-Write-Host "Target folder: $($Config.VMware.DefaultVMFolder)" -ForegroundColor DarkGray
+Write-Host "Proxmox node: $($Config.Proxmox.Node) ($($Config.Proxmox.ApiUrl))" -ForegroundColor DarkGray
 Write-Host "Domain: $($Config.Domain.Name)" -ForegroundColor DarkGray
 Write-Host "VMs to deploy: $(($Config.VMs | ForEach-Object { $_.Name }) -join ', ')" -ForegroundColor DarkGray
 Write-Host ""
 
 # Create shared files directory
-$sharedFolder = Join-Path $Config.VMware.DefaultVMFolder "_SharedFiles"
+$sharedFolder = Join-Path $Config.Proxmox.TemplateFolder "_SharedFiles"
 New-Item -Path $sharedFolder -ItemType Directory -Force | Out-Null
 
 $fullDeploy = $Steps -contains "Full"

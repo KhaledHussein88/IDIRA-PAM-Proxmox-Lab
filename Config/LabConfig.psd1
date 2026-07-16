@@ -1,17 +1,25 @@
 @{
-    # === VMware Settings ===
-    VMware = @{
-        WorkstationPath = "C:\Program Files (x86)\VMware\VMware Workstation"
-        VMRunPath       = "C:\Program Files (x86)\VMware\VMware Workstation\vmrun.exe"
-        DefaultVMFolder = "F:\VMs\CyberArk"
-        TemplateFolder  = "F:\VMs\Templates"
+    # === Proxmox VE Settings ===
+    # TokenId format: "user@realm!tokenname" (e.g. "automation@pve!labtoken")
+    # TokenSecret: the UUID shown once when the token was created in Datacenter -> Permissions -> API Tokens
+    Proxmox = @{
+        ApiUrl          = "https://192.168.1.50:8006/api2/json"
+        Node            = "pve"
+        TokenId         = "automation@pve!labtoken"
+        TokenSecret     = "00000000-0000-0000-0000-000000000000"
+        DiskStorage     = "local-lvm"   # where VM disks (sata0 etc.) are created
+        IsoStorage      = "local"       # where uploaded ISOs (install/unattend/virtio-win) live
+        Bridge          = "vmbr1"       # isolated PAM lab network bridge
+        IgnoreTlsErrors = $true         # set $false once you have a real/internal CA cert on PVE
+        TemplateFolder  = "F:\LabBuild\Templates"   # local scratch dir for autounattend ISO staging
         TemplateName    = "WS2022-Tmpl"
     }
 
-    # === ISO Paths ===
+    # === ISO Paths (local paths on the machine running the automation scripts) ===
     ISOs = @{
         WindowsServer = "F:\VMWare\CyberArk-VMware-Lab\ISO\SERVER_EVAL_x64FRE_en-us.iso"
         RockyLinux    = "F:\VMWare\CyberArk-VMware-Lab\ISO\Rocky-9.7-x86_64-minimal.iso"
+        VirtioWin     = "F:\VMWare\CyberArk-VMware-Lab\ISO\virtio-win.iso"   # https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/stable-virtio/
     }
 
     # === CyberArk Installation Media ===

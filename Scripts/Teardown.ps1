@@ -11,8 +11,8 @@ param(
 
 $Config = Import-PowerShellDataFile $ConfigPath
 
-Import-Module "$PSScriptRoot\..\Helpers\VMwareHelper.psm1" -Force
-Initialize-VMwareHelper -Config $Config.VMware
+Import-Module "$PSScriptRoot\..\Helpers\ProxmoxHelper.psm1" -Force
+Initialize-ProxmoxHelper -Config $Config.Proxmox
 
 if (-not $Force) {
     Write-Host "WARNING: This will destroy ALL lab VMs!" -ForegroundColor Red
@@ -26,34 +26,20 @@ if (-not $Force) {
 
 # Stop and delete all VMs
 foreach ($vm in $Config.VMs) {
-    $vmxPath = Join-Path $Config.VMware.DefaultVMFolder "$($vm.Name)\$($vm.Name).vmx"
+    $existing = Get-LabVMByName -VMName $vm.Name
 
-    if (Test-Path $vmxPath) {
-        Write-Host "Destroying: $($vm.Name)" -ForegroundColor Red
-        Stop-LabVM -VMXPath $vmxPath -Hard
-        Start-Sleep -Seconds 5
-
-        # Delete VM files
-        Invoke-VMRun -Arguments @("deleteVM", "`"$vmxPath`"") -NoThrow
-        Start-Sleep -Seconds 2
-
-        # Clean up folder if still exists
-        $vmFolder = Split-Path $vmxPath
-        if (Test-Path $vmFolder) {
-            Remove-Item -Path $vmFolder -Recurse -Force
-        }
-
+    if ($existing) {
+        Write-Host "Destroying: $($vm.Name) (vmid $($existing.vmid))" -ForegroundColor Red
+        Remove-LabVM -Vmid ([int]$existing.vmid) -Force
         Write-Host "  Deleted: $($vm.Name)" -ForegroundColor DarkRed
     }
 }
 
 if ($IncludeTemplate) {
-    $templatePath = Join-Path $Config.VMware.DefaultVMFolder "$($Config.VMware.TemplateName)\$($Config.VMware.TemplateName).vmx"
-    if (Test-Path $templatePath) {
+    $templateVM = Get-LabVMByName -VMName $Config.Proxmox.TemplateName
+    if ($templateVM) {
         Write-Host "Destroying template VM..." -ForegroundColor Red
-        Stop-LabVM -VMXPath $templatePath -Hard
-        Invoke-VMRun -Arguments @("deleteVM", "`"$templatePath`"") -NoThrow
-        Remove-Item (Split-Path $templatePath) -Recurse -Force -ErrorAction SilentlyContinue
+        Remove-LabVM -Vmid ([int]$templateVM.vmid) -Force
     }
 }
 

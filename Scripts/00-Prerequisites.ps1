@@ -19,22 +19,31 @@ Write-Host ("=" * 60) -ForegroundColor Cyan
 Write-Host ""
 
 # ================================================================
-# Step 1: VMware Workstation Pro
+# Step 1: Proxmox VE API connectivity
 # ================================================================
-Write-Host "[Step 1] VMware Workstation Pro..." -NoNewline
+Write-Host "[Step 1] Proxmox VE API..." -NoNewline
 
-$vmrunPath = $Config.VMware.VMRunPath
-if (Test-Path $vmrunPath) {
-    $vmrunVersion = & $vmrunPath 2>&1 | Select-String "vmrun version" | Select-Object -First 1
+Import-Module "$PSScriptRoot\..\Helpers\ProxmoxHelper.psm1" -Force
+try {
+    Initialize-ProxmoxHelper -Config $Config.Proxmox -ErrorAction Stop -Verbose:$false 6>$null
     Write-Host " OK" -ForegroundColor Green
-    if ($vmrunVersion) {
-        Write-Host "    $vmrunVersion" -ForegroundColor DarkGray
-    }
-    $checks += @{ Check = "VMware"; Status = "OK" }
+    Write-Host "    $($Config.Proxmox.ApiUrl) (node: $($Config.Proxmox.Node))" -ForegroundColor DarkGray
+    $checks += @{ Check = "ProxmoxAPI"; Status = "OK" }
+} catch {
+    Write-Host " FAILED" -ForegroundColor Red
+    Write-Host "    $($_.Exception.Message)" -ForegroundColor Red
+    $checks += @{ Check = "ProxmoxAPI"; Status = "FAILED" }
+}
+
+Write-Host "[Step 1b] virtio-win ISO (QEMU Guest Agent installer)..." -NoNewline
+if (Test-Path $Config.ISOs.VirtioWin) {
+    Write-Host " OK" -ForegroundColor Green
+    $checks += @{ Check = "VirtioWinISO"; Status = "OK" }
 } else {
     Write-Host " FAILED" -ForegroundColor Red
-    Write-Host "    vmrun.exe not found at: $vmrunPath" -ForegroundColor Red
-    $checks += @{ Check = "VMware"; Status = "FAILED" }
+    Write-Host "    Not found at: $($Config.ISOs.VirtioWin)" -ForegroundColor Red
+    Write-Host "    Download from: https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/stable-virtio/" -ForegroundColor DarkGray
+    $checks += @{ Check = "VirtioWinISO"; Status = "FAILED" }
 }
 
 # ================================================================
@@ -192,20 +201,22 @@ if (Test-Path $cyberArkPath) {
 }
 
 # ================================================================
-# Step 4: VM Storage folder
+# Step 4: Local ISO-staging scratch folder
+# (actual VM disks live on Proxmox storage - this is just where the
+# autounattend ISO gets built before upload, so a few GB is plenty)
 # ================================================================
-Write-Host "`n[Step 4] VM Storage folder..." -NoNewline
+Write-Host "`n[Step 4] Local ISO-staging folder..." -NoNewline
 
-$vmFolder = $Config.VMware.DefaultVMFolder
-if (-not (Test-Path $vmFolder)) {
-    New-Item -Path $vmFolder -ItemType Directory -Force | Out-Null
+$stagingFolder = $Config.Proxmox.TemplateFolder
+if (-not (Test-Path $stagingFolder)) {
+    New-Item -Path $stagingFolder -ItemType Directory -Force | Out-Null
 }
 
-$drive = Split-Path $vmFolder -Qualifier
+$drive = Split-Path $stagingFolder -Qualifier
 $disk = Get-PSDrive ($drive.TrimEnd(':')) -ErrorAction SilentlyContinue
 if ($disk) {
     $freeGB = [math]::Round($disk.Free / 1GB, 1)
-    $minGB  = 250
+    $minGB  = 5
     if ($freeGB -ge $minGB) {
         Write-Host " OK ($freeGB GB free)" -ForegroundColor Green
         $checks += @{ Check = "DiskSpace"; Status = "OK" }

@@ -12,12 +12,12 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
-Import-Module "$PSScriptRoot\..\Helpers\VMwareHelper.psm1" -Force
+Import-Module "$PSScriptRoot\..\Helpers\ProxmoxHelper.psm1" -Force
 Import-Module "$PSScriptRoot\..\Helpers\GuestHelper.psm1"  -Force
 Import-Module "$PSScriptRoot\..\Helpers\NetworkHelper.psm1" -Force
 
 $Config = Import-PowerShellDataFile $ConfigPath
-Initialize-VMwareHelper -Config $Config.VMware
+Initialize-ProxmoxHelper -Config $Config.Proxmox
 
 $deployedVMs = Import-Clixml "$PSScriptRoot\..\Config\DeployedVMs.xml"
 
@@ -38,15 +38,15 @@ Write-Host "  DNS    : $dns" -ForegroundColor Cyan
 Write-Host ("=" * 60) -ForegroundColor Cyan
 
 foreach ($vm in $Config.VMs) {
-    $vmxPath = $deployedVMs[$vm.Name]
-    if (-not $vmxPath) {
-        Write-Warning "No VMX path found for $($vm.Name) — skipping"
+    $vmid = $deployedVMs[$vm.Name]
+    if (-not $vmid) {
+        Write-Warning "No vmid found for $($vm.Name) — skipping"
         continue
     }
 
     Write-Host "`n[$($vm.Name)] Configuring IP $($vm.IPAddress)..." -ForegroundColor Yellow
 
-    Wait-LabVMReady -VMXPath $vmxPath -TimeoutSeconds 300
+    Wait-LabVMReady -Vmid $vmid -TimeoutSeconds 300
 
     $ipScript = @"
 `$ErrorActionPreference = 'Stop'
@@ -88,7 +88,7 @@ Write-Host "DNS: $dns"
 Write-Host "Verified: `$(`$cfg.IPAddress)/`$(`$cfg.PrefixLength)"
 "@
 
-    Invoke-LabVMPowerShell -VMXPath $vmxPath -ScriptBlock $ipScript `
+    Invoke-LabVMPowerShell -Vmid $vmid -ScriptBlock $ipScript `
         -GuestUser $localUser -GuestPassword $localPass
 
     Write-Host "  [$($vm.Name)] Static IP set to $($vm.IPAddress)" -ForegroundColor Green

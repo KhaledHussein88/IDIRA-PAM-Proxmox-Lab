@@ -9,11 +9,11 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
-Import-Module "$PSScriptRoot\..\Helpers\VMwareHelper.psm1" -Force
+Import-Module "$PSScriptRoot\..\Helpers\ProxmoxHelper.psm1" -Force
 Import-Module "$PSScriptRoot\..\Helpers\GuestHelper.psm1" -Force
 
 $Config = Import-PowerShellDataFile $ConfigPath
-Initialize-VMwareHelper -Config $Config.VMware
+Initialize-ProxmoxHelper -Config $Config.Proxmox
 
 $deployedVMs = Import-Clixml "$PSScriptRoot\..\Config\DeployedVMs.xml"
 $user = $Config.LocalAdmin.Username
@@ -37,7 +37,7 @@ $nonDCVMs = $Config.VMs | Where-Object {
 }
 
 foreach ($vm in $nonDCVMs) {
-    $vmxPath = $deployedVMs[$vm.Name]
+    $vmid = $deployedVMs[$vm.Name]
     Write-Host "`n[Joining $($vm.Name)]" -ForegroundColor Yellow
 
     # Ensure DNS points to DC before attempting join
@@ -57,7 +57,7 @@ if (`$result) {
 }
 "@
 
-    Invoke-LabVMPowerShell -VMXPath $vmxPath -ScriptBlock $setDNS `
+    Invoke-LabVMPowerShell -Vmid $vmid -ScriptBlock $setDNS `
         -GuestUser $user -GuestPassword $pass
 
     Start-Sleep -Seconds 5
@@ -77,7 +77,7 @@ if (`$existing -eq '$($Config.Domain.Name)') {
 "@
 
     try {
-        Invoke-LabVMPowerShell -VMXPath $vmxPath -ScriptBlock $joinDomain `
+        Invoke-LabVMPowerShell -Vmid $vmid -ScriptBlock $joinDomain `
             -GuestUser $user -GuestPassword $pass
     } catch {
         # Read the guest error log so we can see the actual Add-Computer failure
@@ -85,16 +85,14 @@ if (`$existing -eq '$($Config.Domain.Name)') {
         # never stale. The error.log uses -Append so it accumulates across runs.
         $tmpLog = Join-Path $env:TEMP "guest_log_$(Get-Random).txt"
         try {
-            Invoke-VMRun -Arguments @(
-                "-gu", $user, "-gp", $pass,
-                "runProgramInGuest", "`"$vmxPath`"",
+            Invoke-LabVMGuestExec -Vmid $vmid -TimeoutSeconds 20 -Command @(
                 "C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe",
                 "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
                 "-Command",
                 "Get-ChildItem 'C:\LabSetup\Logs' -Filter 'script_*.log' | Sort-Object LastWriteTime -Descending | Select-Object -First 1 -ExpandProperty FullName | Set-Content 'C:\Windows\Temp\latestlog.txt' -Encoding UTF8"
-            ) -NoThrow -TimeoutSeconds 20
+            ) | Out-Null
 
-            Copy-FileFromLabVM -VMXPath $vmxPath `
+            Copy-FileFromLabVM -Vmid $vmid `
                 -GuestPath 'C:\Windows\Temp\latestlog.txt' `
                 -HostPath $tmpLog `
                 -GuestUser $user -GuestPassword $pass
@@ -103,7 +101,7 @@ if (`$existing -eq '$($Config.Domain.Name)') {
             if ($latestLogPath) {
                 $tmpContent = Join-Path $env:TEMP "guest_content_$(Get-Random).txt"
                 try {
-                    Copy-FileFromLabVM -VMXPath $vmxPath `
+                    Copy-FileFromLabVM -Vmid $vmid `
                         -GuestPath $latestLogPath `
                         -HostPath $tmpContent `
                         -GuestUser $user -GuestPassword $pass
@@ -120,11 +118,11 @@ if (`$existing -eq '$($Config.Domain.Name)') {
     }
 
     Write-Host "  Restarting $($vm.Name) to complete domain join..." -ForegroundColor DarkGray
-    Restart-LabVM -VMXPath $vmxPath
+    Restart-LabVM -Vmid $vmid
     Start-Sleep -Seconds 15
 
     Write-Host "  Waiting for $($vm.Name) to come back online..." -ForegroundColor DarkGray
-    Wait-LabVMReady -VMXPath $vmxPath -TimeoutSeconds 300
+    Wait-LabVMReady -Vmid $vmid -TimeoutSeconds 300
 
     # Verify with LOCAL credentials - VGAuth authenticates against local SAM reliably;
     # domain auth via vmrun is not dependable.
@@ -138,7 +136,7 @@ if (`$domain -eq '$($Config.Domain.Name)') {
 }
 "@
 
-    Invoke-LabVMPowerShell -VMXPath $vmxPath -ScriptBlock $verifyScript `
+    Invoke-LabVMPowerShell -Vmid $vmid -ScriptBlock $verifyScript `
         -GuestUser $user -GuestPassword $pass
 
     Write-Host "  $($vm.Name) domain join confirmed." -ForegroundColor Green

@@ -47,18 +47,19 @@ $ErrorActionPreference = 'Stop'
 if (-not (Get-Command ssh.exe -ErrorAction SilentlyContinue)) { throw "ssh.exe not found (Windows OpenSSH Client)." }
 if (-not (Get-Command scp.exe -ErrorAction SilentlyContinue)) { throw "scp.exe not found (Windows OpenSSH Client)." }
 
-Import-Module "$PSScriptRoot\..\Helpers\VMwareHelper.psm1" -Force
+Import-Module "$PSScriptRoot\..\Helpers\ProxmoxHelper.psm1" -Force
 Import-Module "$PSScriptRoot\..\Helpers\GuestHelper.psm1"  -Force
 
 $Config = Import-PowerShellDataFile $ConfigPath
-Initialize-VMwareHelper -Config $Config.VMware
+Initialize-ProxmoxHelper -Config $Config.Proxmox
 
 $ptaVM = $Config.VMs | Where-Object { ($_.Role -eq 'PTA' -or $_.Role -contains 'PTA') -and $_.Name -eq $PrimaryPTAName } | Select-Object -First 1
 if (-not $ptaVM) { throw "Primary PTA '$PrimaryPTAName' not found in $ConfigPath" }
 $ptaIP = $ptaVM.IPAddress
 
-$vaultVMX = Join-Path $Config.VMware.DefaultVMFolder "VAULT01\VAULT01.vmx"
-if (-not (Test-Path $vaultVMX)) { throw "VAULT01 VMX not found at '$vaultVMX' - deploy the Vault first" }
+$vaultVM = Get-LabVMByName -VMName "VAULT01"
+if (-not $vaultVM) { throw "VAULT01 not found on Proxmox node $($Config.Proxmox.Node) - deploy the Vault first" }
+$vaultVmid = [int]$vaultVM.vmid
 $guestUser = $Config.LocalAdmin.Username
 $guestPass = $Config.LocalAdmin.Password
 
@@ -124,7 +125,7 @@ Write-Host "  [OK] PTA listening (plain $SyslogProtocol) on $SyslogPort" -Foregr
 # Part 2: Vault - firewall rule + [SYSLOG], then restart the Vault
 # ================================================================
 Write-Host "`n[2/3] Vault: dbparm.ini firewall rule + [SYSLOG], restart Vault..." -ForegroundColor Yellow
-Wait-LabVMReady -VMXPath $vaultVMX -GuestUser $guestUser -GuestPassword $guestPass | Out-Null
+Wait-LabVMReady -Vmid $vaultVmid -GuestUser $guestUser -GuestPassword $guestPass | Out-Null
 
 $fwRule = "AllowNonStandardFWAddresses=[$ptaIP],Yes,${SyslogPort}:outbound/tcp"
 
@@ -188,10 +189,10 @@ try {
 Set-Content -Path 'C:\Windows\Temp\vault_syslog_result.txt' -Value `$result -Encoding UTF8
 "@
 
-Invoke-LabVMPowerShell -VMXPath $vaultVMX -ScriptBlock $guest -GuestUser $guestUser -GuestPassword $guestPass | Out-Null
+Invoke-LabVMPowerShell -Vmid $vaultVmid -ScriptBlock $guest -GuestUser $guestUser -GuestPassword $guestPass | Out-Null
 $localResult = Join-Path $env:TEMP "vault_syslog_result.txt"
 Remove-Item $localResult -Force -ErrorAction SilentlyContinue
-Copy-FileFromLabVM -VMXPath $vaultVMX -GuestPath "C:\Windows\Temp\vault_syslog_result.txt" `
+Copy-FileFromLabVM -Vmid $vaultVmid -GuestPath "C:\Windows\Temp\vault_syslog_result.txt" `
     -HostPath $localResult -GuestUser $guestUser -GuestPassword $guestPass
 $out = Get-Content $localResult
 $out | ForEach-Object { Write-Host "  $_" -ForegroundColor DarkGray }

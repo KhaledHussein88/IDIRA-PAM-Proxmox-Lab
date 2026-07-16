@@ -3,7 +3,7 @@
 <#
 .SYNOPSIS
     Helper functions for configuring Windows inside guest VMs
-    Uses vmrun-based execution from VMwareHelper
+    Uses QEMU Guest Agent execution from ProxmoxHelper (ported from vmrun/VMwareHelper)
 #>
 
 Import-Module "$PSScriptRoot\RemotingHelper.psm1" -Force
@@ -11,7 +11,7 @@ Import-Module "$PSScriptRoot\RemotingHelper.psm1" -Force
 function Set-GuestStaticIP {
     [CmdletBinding()]
     param(
-        [Parameter(Mandatory)][string]$VMXPath,
+        [Parameter(Mandatory)][int]$Vmid,
         [Parameter(Mandatory)][string]$IPAddress,
         [Parameter(Mandatory)][string]$SubnetMask,
         [Parameter(Mandatory)][string]$Gateway,
@@ -44,7 +44,7 @@ Set-DnsClientServerAddress -InterfaceIndex `$adapter.ifIndex ``
 Write-Host "Network configured: $IPAddress"
 "@
 
-    Invoke-LabVMPowerShell -VMXPath $VMXPath -ScriptBlock $script `
+    Invoke-LabVMPowerShell -Vmid $Vmid -ScriptBlock $script `
         -GuestUser $GuestUser -GuestPassword $GuestPassword
 }
 
@@ -59,7 +59,7 @@ function Convert-SubnetMaskToPrefix {
 function Set-GuestComputerName {
     [CmdletBinding()]
     param(
-        [Parameter(Mandatory)][string]$VMXPath,
+        [Parameter(Mandatory)][int]$Vmid,
         [Parameter(Mandatory)][string]$ComputerName,
         [Parameter(Mandatory)][string]$GuestUser,
         [Parameter(Mandatory)][string]$GuestPassword,
@@ -73,14 +73,14 @@ Rename-Computer -NewName '$ComputerName' $restartFlag -Force
 Write-Host "Computer renamed to $ComputerName"
 "@
 
-    Invoke-LabVMPowerShell -VMXPath $VMXPath -ScriptBlock $script `
+    Invoke-LabVMPowerShell -Vmid $Vmid -ScriptBlock $script `
         -GuestUser $GuestUser -GuestPassword $GuestPassword
 }
 
 function Install-GuestWindowsFeature {
     [CmdletBinding()]
     param(
-        [Parameter(Mandatory)][string]$VMXPath,
+        [Parameter(Mandatory)][int]$Vmid,
         [Parameter(Mandatory)][string[]]$FeatureNames,
         [Parameter(Mandatory)][string]$GuestUser,
         [Parameter(Mandatory)][string]$GuestPassword,
@@ -95,7 +95,7 @@ Install-WindowsFeature -Name @('$features') $mgmt -Verbose
 Write-Host "Features installed: $features"
 "@
 
-    Invoke-LabVMPowerShell -VMXPath $VMXPath -ScriptBlock $script `
+    Invoke-LabVMPowerShell -Vmid $Vmid -ScriptBlock $script `
         -GuestUser $GuestUser -GuestPassword $GuestPassword
 }
 
@@ -106,14 +106,14 @@ function Copy-FolderToGuest {
     #>
     [CmdletBinding()]
     param(
-        [Parameter(Mandatory)][string]$VMXPath,
+        [Parameter(Mandatory)][int]$Vmid,
         [Parameter(Mandatory)][string]$HostFolder,
         [Parameter(Mandatory)][string]$GuestFolder,
         [Parameter(Mandatory)][string]$GuestUser,
         [Parameter(Mandatory)][string]$GuestPassword
     )
 
-    $guestIp = Get-LabVMIPAddress -VMXPath $VMXPath -TimeoutSeconds 120
+    $guestIp = Get-LabVMIPAddress -Vmid $Vmid -TimeoutSeconds 120
     if (-not $guestIp) {
         throw "Could not determine guest IP for file copy."
     }
@@ -142,7 +142,7 @@ function Wait-GuestReboot {
     #>
     [CmdletBinding()]
     param(
-        [Parameter(Mandatory)][string]$VMXPath,
+        [Parameter(Mandatory)][int]$Vmid,
         [int]$TimeoutSeconds = 600
     )
 
@@ -152,7 +152,7 @@ function Wait-GuestReboot {
     Start-Sleep -Seconds 15
 
     # Wait for VM to come back
-    Wait-LabVMReady -VMXPath $VMXPath -TimeoutSeconds $TimeoutSeconds
+    Wait-LabVMReady -Vmid $Vmid -TimeoutSeconds $TimeoutSeconds
 
     # Extra settle time for Windows services
     Start-Sleep -Seconds 30
@@ -165,7 +165,7 @@ function Enable-GuestWinRM {
     #>
     [CmdletBinding()]
     param(
-        [Parameter(Mandatory)][string]$VMXPath,
+        [Parameter(Mandatory)][int]$Vmid,
         [Parameter(Mandatory)][string]$GuestUser,
         [Parameter(Mandatory)][string]$GuestPassword
     )
@@ -191,14 +191,14 @@ Restart-Service WinRM
 Write-Host "WinRM enabled and configured"
 "@
 
-    Invoke-LabVMPowerShell -VMXPath $VMXPath -ScriptBlock $script `
+    Invoke-LabVMPowerShell -Vmid $Vmid -ScriptBlock $script `
         -GuestUser $GuestUser -GuestPassword $GuestPassword
 }
 
 function Disable-GuestFirewall {
     [CmdletBinding()]
     param(
-        [Parameter(Mandatory)][string]$VMXPath,
+        [Parameter(Mandatory)][int]$Vmid,
         [Parameter(Mandatory)][string]$GuestUser,
         [Parameter(Mandatory)][string]$GuestPassword
     )
@@ -208,7 +208,7 @@ Set-NetFirewallProfile -Profile Domain,Public,Private -Enabled False
 Write-Host "Firewall disabled on all profiles"
 "@
 
-    Invoke-LabVMPowerShell -VMXPath $VMXPath -ScriptBlock $script `
+    Invoke-LabVMPowerShell -Vmid $Vmid -ScriptBlock $script `
         -GuestUser $GuestUser -GuestPassword $GuestPassword
 }
 

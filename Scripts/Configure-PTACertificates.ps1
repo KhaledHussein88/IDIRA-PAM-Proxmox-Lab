@@ -39,11 +39,11 @@ $ErrorActionPreference = 'Stop'
 if (-not (Get-Command ssh.exe  -ErrorAction SilentlyContinue)) { throw "ssh.exe not found." }
 if (-not (Get-Command scp.exe  -ErrorAction SilentlyContinue)) { throw "scp.exe not found." }
 
-Import-Module "$PSScriptRoot\..\Helpers\VMwareHelper.psm1" -Force
+Import-Module "$PSScriptRoot\..\Helpers\ProxmoxHelper.psm1" -Force
 
 $Config   = Import-PowerShellDataFile $ConfigPath
 $CAConfig = Import-PowerShellDataFile "$PSScriptRoot\..\Config\CyberArkConfig.psd1"
-Initialize-VMwareHelper -Config $Config.VMware
+Initialize-ProxmoxHelper -Config $Config.Proxmox
 
 # Build ordered list of PTA servers to process
 $allPTAVMs   = @($Config.VMs | Where-Object { $_.Role -eq 'PTA' -or $_.Role -contains 'PTA' })

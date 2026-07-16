@@ -3,7 +3,7 @@
 .SYNOPSIS
     Interactive path and network configuration wizard for CyberArk Lab.
 .DESCRIPTION
-    Prompts for machine-specific paths (VMware, ISOs, installers, VM storage),
+    Prompts for machine-specific paths (Proxmox API, ISOs, installers, VM storage),
     network settings, and VM IP addresses, then writes Config\LabConfig.psd1.
     Run once before Deploy-Lab.ps1 on any new machine.
 #>
@@ -101,38 +101,55 @@ $ROW = 30    # row height
 # ── form (no scroll -- sized to fit all sections) ─────────────────────────────
 $form                 = New-Object System.Windows.Forms.Form
 $form.Text            = "CyberArk Lab - Machine Setup"
-$form.ClientSize      = New-Object System.Drawing.Size(748, 795)
+$form.ClientSize      = New-Object System.Drawing.Size(748, 855)
 $form.StartPosition   = "CenterScreen"
 $form.FormBorderStyle = "FixedDialog"
 $form.MaximizeBox     = $false
 $form.Font            = New-Object System.Drawing.Font("Segoe UI", 9)
 $form.BackColor       = [System.Drawing.Color]::FromArgb(245, 245, 245)
 
-# ── VMware ────────────────────────────────────────────────────────────────────
+# ── Proxmox VE ────────────────────────────────────────────────────────────────
 $y0 = 8
-$gbVM = New-GroupBox $form "VMware Workstation" $GX $y0 $GW 145
+$gbVM = New-GroupBox $form "Proxmox VE" $GX $y0 $GW 205
 $r = 25
-Add-Label $gbVM "Workstation install folder:" $LX $r $LW
-$tbVMWPath = Add-TextBox $gbVM $Config.VMware.WorkstationPath $TX $r $TW
-Add-BrowseButton $gbVM $tbVMWPath $BX $r
+Add-Label $gbVM "API URL:" $LX $r $LW
+$tbApiUrl = Add-TextBox $gbVM $Config.Proxmox.ApiUrl $TX $r $TW
 
 $r += $ROW
-Add-Label $gbVM "VM storage folder:" $LX $r $LW
-$tbVMFolder = Add-TextBox $gbVM $Config.VMware.DefaultVMFolder $TX $r $TW
-Add-BrowseButton $gbVM $tbVMFolder $BX $r
+Add-Label $gbVM "Node name:" $LX $r $LW
+$tbNode = Add-TextBox $gbVM $Config.Proxmox.Node $TX $r 180
 
 $r += $ROW
-Add-Label $gbVM "Template folder:" $LX $r $LW
-$tbTmplFolder = Add-TextBox $gbVM $Config.VMware.TemplateFolder $TX $r $TW
+Add-Label $gbVM "API Token ID:" $LX $r $LW
+$tbTokenId = Add-TextBox $gbVM $Config.Proxmox.TokenId $TX $r $TW
+
+$r += $ROW
+Add-Label $gbVM "API Token Secret:" $LX $r $LW
+$tbTokenSecret = Add-TextBox $gbVM $Config.Proxmox.TokenSecret $TX $r $TW
+$tbTokenSecret.UseSystemPasswordChar = $true
+
+$r += $ROW
+Add-Label $gbVM "Disk storage:" $LX $r $LW
+$tbDiskStorage = Add-TextBox $gbVM $Config.Proxmox.DiskStorage $TX $r 180
+Add-Label $gbVM "ISO storage:" ($TX + 190) $r 90
+$tbIsoStorage = Add-TextBox $gbVM $Config.Proxmox.IsoStorage ($TX + 285) $r 75
+
+$r += $ROW
+Add-Label $gbVM "Lab bridge:" $LX $r $LW
+$tbBridge = Add-TextBox $gbVM $Config.Proxmox.Bridge $TX $r 180
+
+$r += $ROW
+Add-Label $gbVM "Local ISO-staging folder:" $LX $r $LW
+$tbTmplFolder = Add-TextBox $gbVM $Config.Proxmox.TemplateFolder $TX $r $TW
 Add-BrowseButton $gbVM $tbTmplFolder $BX $r
 
 $r += $ROW
 Add-Label $gbVM "Template VM name:" $LX $r $LW
-$tbTmplName = Add-TextBox $gbVM $Config.VMware.TemplateName $TX $r 180
+$tbTmplName = Add-TextBox $gbVM $Config.Proxmox.TemplateName $TX $r 180
 
 # ── ISOs ─────────────────────────────────────────────────────────────────────
-$y1 = $y0 + 145 + 6
-$gbISO = New-GroupBox $form "ISO Files" $GX $y1 $GW 100
+$y1 = $y0 + 205 + 6
+$gbISO = New-GroupBox $form "ISO Files" $GX $y1 $GW 130
 $r = 25
 Add-Label $gbISO "Windows Server ISO:" $LX $r $LW
 $tbWinISO = Add-TextBox $gbISO $Config.ISOs.WindowsServer $TX $r $TW
@@ -143,8 +160,13 @@ Add-Label $gbISO "Rocky Linux ISO:" $LX $r $LW
 $tbRockyISO = Add-TextBox $gbISO $Config.ISOs.RockyLinux $TX $r $TW
 Add-BrowseButton $gbISO $tbRockyISO $BX $r -File -filter "ISO files (*.iso)|*.iso|All files (*.*)|*.*"
 
+$r += $ROW
+Add-Label $gbISO "virtio-win ISO (QEMU Guest Agent):" $LX $r $LW
+$tbVirtioISO = Add-TextBox $gbISO $Config.ISOs.VirtioWin $TX $r $TW
+Add-BrowseButton $gbISO $tbVirtioISO $BX $r -File -filter "ISO files (*.iso)|*.iso|All files (*.*)|*.*"
+
 # ── CyberArk installers ───────────────────────────────────────────────────────
-$y2 = $y1 + 100 + 6
+$y2 = $y1 + 130 + 6
 $gbCA = New-GroupBox $form "CyberArk Installer Media" $GX $y2 $GW 60
 $r = 25
 Add-Label $gbCA "Installers base folder:" $LX $r $LW
@@ -153,7 +175,7 @@ Add-BrowseButton $gbCA $tbCABase $BX $r
 
 # ── Network ───────────────────────────────────────────────────────────────────
 $y3 = $y2 + 60 + 6
-$gbNet = New-GroupBox $form "Network  (changes here update LabConfig.psd1 and scripts)" $GX $y3 $GW 130
+$gbNet = New-GroupBox $form "Network  (changes here update LabConfig.psd1 and scripts)" $GX $y3 $GW 100
 
 # two columns: left half / right half
 $NLW = 115   # network label width
@@ -162,23 +184,19 @@ $C1L = 10;  $C1T = $C1L + $NLW + 5    # col-1 label x, textbox x
 $C2L = 350; $C2T = $C2L + $NLW + 5    # col-2 label x, textbox x
 
 $r = 25
-Add-Label $gbNet "VMnet name:" $C1L $r $NLW
-$tbVMNet = Add-TextBox $gbNet $Config.Network.VMNetName $C1T $r $NTW
+Add-Label $gbNet "Subnet (CIDR):" $C1L $r $NLW
+$tbSubnet = Add-TextBox $gbNet $Config.Network.Subnet $C1T $r $NTW
 Add-Label $gbNet "Subnet mask:" $C2L $r $NLW
 $tbMask = Add-TextBox $gbNet $Config.Network.SubnetMask $C2T $r $NTW
 
 $r += $ROW
-Add-Label $gbNet "Subnet (CIDR):" $C1L $r $NLW
-$tbSubnet = Add-TextBox $gbNet $Config.Network.Subnet $C1T $r $NTW
-Add-Label $gbNet "Gateway:" $C2L $r $NLW
-$tbGateway = Add-TextBox $gbNet $Config.Network.Gateway $C2T $r $NTW
-
-$r += $ROW
-Add-Label $gbNet "DNS / DC01 IP:" $C1L $r $NLW
-$tbDNS = Add-TextBox $gbNet $Config.Network.DNS $C1T $r $NTW
+Add-Label $gbNet "Gateway:" $C1L $r $NLW
+$tbGateway = Add-TextBox $gbNet $Config.Network.Gateway $C1T $r $NTW
+Add-Label $gbNet "DNS / DC01 IP:" $C2L $r $NLW
+$tbDNS = Add-TextBox $gbNet $Config.Network.DNS $C2T $r $NTW
 
 # ── VM IP Addresses ───────────────────────────────────────────────────────────
-$y4 = $y3 + 130 + 6
+$y4 = $y3 + 100 + 6
 $gbIPs = New-GroupBox $form "VM IP Addresses" $GX $y4 $GW 190
 
 $ILW = 195   # wider labels so "COMP01 (CPM/PVWA/PSM):" fits
@@ -236,27 +254,32 @@ $form.CancelButton   = $btnCancel
 
 # ── save ─────────────────────────────────────────────────────────────────────
 $btnOK.Add_Click({
-    $vmrunDerived = Join-Path $tbVMWPath.Text "vmrun.exe"
-
     $missing = @()
-    if (-not (Test-Path $tbVMWPath.Text))  { $missing += "VMware folder: $($tbVMWPath.Text)" }
-    if (-not (Test-Path $tbVMFolder.Text)) { $missing += "VM storage: $($tbVMFolder.Text)" }
+    if (-not $tbApiUrl.Text)              { $missing += "Proxmox API URL is empty" }
+    if (-not $tbTokenId.Text)             { $missing += "Proxmox API Token ID is empty" }
+    if (-not (Test-Path $tbTmplFolder.Text)) { $missing += "ISO-staging folder: $($tbTmplFolder.Text)" }
     if (-not (Test-Path $tbWinISO.Text))   { $missing += "Windows ISO: $($tbWinISO.Text)" }
+    if (-not (Test-Path $tbVirtioISO.Text)) { $missing += "virtio-win ISO: $($tbVirtioISO.Text)" }
 
     if ($missing.Count -gt 0) {
         $ans = [System.Windows.Forms.MessageBox]::Show(
-            "Paths not found:`n`n" + ($missing -join "`n") + "`n`nSave anyway?",
+            "Issues found:`n`n" + ($missing -join "`n") + "`n`nSave anyway?",
             "Missing paths", 'YesNo', 'Warning')
         if ($ans -eq 'No') { return }
     }
 
     $newConfig = @"
 @{
-    # === VMware Settings ===
-    VMware = @{
-        WorkstationPath = "$($tbVMWPath.Text)"
-        VMRunPath       = "$vmrunDerived"
-        DefaultVMFolder = "$($tbVMFolder.Text)"
+    # === Proxmox VE Settings ===
+    Proxmox = @{
+        ApiUrl          = "$($tbApiUrl.Text)"
+        Node            = "$($tbNode.Text)"
+        TokenId         = "$($tbTokenId.Text)"
+        TokenSecret     = "$($tbTokenSecret.Text)"
+        DiskStorage     = "$($tbDiskStorage.Text)"
+        IsoStorage      = "$($tbIsoStorage.Text)"
+        Bridge          = "$($tbBridge.Text)"
+        IgnoreTlsErrors = `$true
         TemplateFolder  = "$($tbTmplFolder.Text)"
         TemplateName    = "$($tbTmplName.Text)"
     }
@@ -265,6 +288,7 @@ $btnOK.Add_Click({
     ISOs = @{
         WindowsServer = "$($tbWinISO.Text)"
         RockyLinux    = "$($tbRockyISO.Text)"
+        VirtioWin     = "$($tbVirtioISO.Text)"
     }
 
     # === CyberArk Installation Media ===
@@ -285,8 +309,7 @@ $btnOK.Add_Click({
 
     # === Network Configuration ===
     Network = @{
-        Type       = "NAT"
-        VMNetName  = "$($tbVMNet.Text)"
+        Type       = "Bridged"
         Subnet     = "$($tbSubnet.Text)"
         Gateway    = "$($tbGateway.Text)"
         DNS        = "$($tbDNS.Text)"

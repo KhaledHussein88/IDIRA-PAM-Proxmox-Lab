@@ -17,17 +17,17 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
-Import-Module "$PSScriptRoot\..\Helpers\VMwareHelper.psm1" -Force
+Import-Module "$PSScriptRoot\..\Helpers\ProxmoxHelper.psm1" -Force
 Import-Module "$PSScriptRoot\..\Helpers\GuestHelper.psm1" -Force
 
 $Config = Import-PowerShellDataFile $ConfigPath
 $CAConfig = Import-PowerShellDataFile "$PSScriptRoot\..\Config\CyberArkConfig.psd1"
-Initialize-VMwareHelper -Config $Config.VMware
+Initialize-ProxmoxHelper -Config $Config.Proxmox
 
 $deployedVMs = Import-Clixml "$PSScriptRoot\..\Config\DeployedVMs.xml"
-$vaultVMX = $deployedVMs["VAULT01"]
+$vaultVmid = $deployedVMs["VAULT01"]
 
-if (-not $vaultVMX) { throw "VAULT01 not found in DeployedVMs.xml" }
+if (-not $vaultVmid) { throw "VAULT01 not found in DeployedVMs.xml" }
 
 $guestUser = $Config.LocalAdmin.Username
 $guestPass = $Config.LocalAdmin.Password
@@ -39,7 +39,7 @@ Write-Host "Installing CyberArk Vault v15.0 on VAULT01" -ForegroundColor Cyan
 Write-Host "  Flow: Vault → Client → Firewall fix → Reboot" -ForegroundColor Cyan
 Write-Host ("=" * 60) -ForegroundColor Cyan
 
-Wait-LabVMReady -VMXPath $vaultVMX
+Wait-LabVMReady -Vmid $vaultVmid
 
 # ================================================================
 # Step 1: Copy ALL installation media to guest VM
@@ -56,7 +56,7 @@ $masterKeyGuest     = $CAConfig.Vault.Guest.MasterKeyFolder
 $operatorKeyGuest   = $CAConfig.Vault.Guest.OperatorKeyFolder
 $licenseFolderGuest = Split-Path $CAConfig.Vault.Guest.LicenseFile -Parent
 
-Invoke-LabVMPowerShell -VMXPath $vaultVMX -ScriptBlock @"
+Invoke-LabVMPowerShell -Vmid $vaultVmid -ScriptBlock @"
 New-Item -Path 'C:\CyberArkInstall\Vault'  -ItemType Directory -Force | Out-Null
 New-Item -Path 'C:\CyberArkInstall\Client' -ItemType Directory -Force | Out-Null
 New-Item -Path '$masterKeyGuest'            -ItemType Directory -Force | Out-Null
@@ -73,13 +73,13 @@ try {
     Compress-Archive -Path "$vaultInstallerHost\*" -DestinationPath $vaultZip -Force
     $zipSizeMB = [math]::Round((Get-Item $vaultZip).Length / 1MB, 1)
     Write-Host "    ($zipSizeMB MB)" -ForegroundColor DarkGray
-    Copy-FileToLabVM -VMXPath $vaultVMX -HostPath $vaultZip `
+    Copy-FileToLabVM -Vmid $vaultVmid -HostPath $vaultZip `
         -GuestPath 'C:\Windows\Temp\VaultInstall.zip' `
         -GuestUser $guestUser -GuestPassword $guestPass | Out-Null
 } finally {
     Remove-Item $vaultZip -Force -ErrorAction SilentlyContinue
 }
-Invoke-LabVMPowerShell -VMXPath $vaultVMX -ScriptBlock @"
+Invoke-LabVMPowerShell -Vmid $vaultVmid -ScriptBlock @"
 Expand-Archive 'C:\Windows\Temp\VaultInstall.zip' 'C:\CyberArkInstall\Vault' -Force
 Remove-Item 'C:\Windows\Temp\VaultInstall.zip' -Force -ErrorAction SilentlyContinue
 Write-Host "  Vault: `$((Get-ChildItem 'C:\CyberArkInstall\Vault' -Recurse -File).Count) files"
@@ -92,13 +92,13 @@ try {
     Compress-Archive -Path "$clientInstallerHost\*" -DestinationPath $clientZip -Force
     $zipSizeMB = [math]::Round((Get-Item $clientZip).Length / 1MB, 1)
     Write-Host "    ($zipSizeMB MB)" -ForegroundColor DarkGray
-    Copy-FileToLabVM -VMXPath $vaultVMX -HostPath $clientZip `
+    Copy-FileToLabVM -Vmid $vaultVmid -HostPath $clientZip `
         -GuestPath 'C:\Windows\Temp\ClientInstall.zip' `
         -GuestUser $guestUser -GuestPassword $guestPass | Out-Null
 } finally {
     Remove-Item $clientZip -Force -ErrorAction SilentlyContinue
 }
-Invoke-LabVMPowerShell -VMXPath $vaultVMX -ScriptBlock @"
+Invoke-LabVMPowerShell -Vmid $vaultVmid -ScriptBlock @"
 Expand-Archive 'C:\Windows\Temp\ClientInstall.zip' 'C:\CyberArkInstall\Client' -Force
 Remove-Item 'C:\Windows\Temp\ClientInstall.zip' -Force -ErrorAction SilentlyContinue
 Write-Host "  Client: `$((Get-ChildItem 'C:\CyberArkInstall\Client' -Recurse -File).Count) files"
@@ -107,19 +107,19 @@ Write-Host "  Client: `$((Get-ChildItem 'C:\CyberArkInstall\Client' -Recurse -Fi
 # Keys
 Write-Host "  Copying keys..." -ForegroundColor DarkGray
 Get-ChildItem $masterKeyHost -File | ForEach-Object {
-    Copy-FileToLabVM -VMXPath $vaultVMX -HostPath $_.FullName `
+    Copy-FileToLabVM -Vmid $vaultVmid -HostPath $_.FullName `
         -GuestPath "$masterKeyGuest\$($_.Name)" `
         -GuestUser $guestUser -GuestPassword $guestPass | Out-Null
 }
 Get-ChildItem $operatorKeyHost -File | ForEach-Object {
-    Copy-FileToLabVM -VMXPath $vaultVMX -HostPath $_.FullName `
+    Copy-FileToLabVM -Vmid $vaultVmid -HostPath $_.FullName `
         -GuestPath "$operatorKeyGuest\$($_.Name)" `
         -GuestUser $guestUser -GuestPassword $guestPass | Out-Null
 }
 
 # License
 if (Test-Path $licenseHost) {
-    Copy-FileToLabVM -VMXPath $vaultVMX -HostPath $licenseHost `
+    Copy-FileToLabVM -Vmid $vaultVmid -HostPath $licenseHost `
         -GuestPath $CAConfig.Vault.Guest.LicenseFile `
         -GuestUser $guestUser -GuestPassword $guestPass | Out-Null
 } else {
@@ -135,11 +135,11 @@ $clientIssSource = "$PSScriptRoot\..\Helpers\setup-client.iss"
 if (-not (Test-Path $vaultIssSource))  { throw "Vault ISS not found: $vaultIssSource" }
 if (-not (Test-Path $clientIssSource)) { throw "Client ISS not found: $clientIssSource" }
 
-Copy-FileToLabVM -VMXPath $vaultVMX -HostPath (Resolve-Path $vaultIssSource).Path `
+Copy-FileToLabVM -Vmid $vaultVmid -HostPath (Resolve-Path $vaultIssSource).Path `
     -GuestPath 'C:\CyberArkInstall\Vault\setup.iss' `
     -GuestUser $guestUser -GuestPassword $guestPass | Out-Null
 
-Copy-FileToLabVM -VMXPath $vaultVMX -HostPath (Resolve-Path $clientIssSource).Path `
+Copy-FileToLabVM -Vmid $vaultVmid -HostPath (Resolve-Path $clientIssSource).Path `
     -GuestPath 'C:\CyberArkInstall\Client\setup.iss' `
     -GuestUser $guestUser -GuestPassword $guestPass | Out-Null
 
@@ -170,7 +170,7 @@ foreach (`$f in @('recpub.key','rndbase.dat','server.key')) {
 if (`$fail) { throw "Required files missing." }
 Write-Host "  [OK] All validated" -ForegroundColor Green
 "@
-Invoke-LabVMPowerShell -VMXPath $vaultVMX -ScriptBlock $validateScript `
+Invoke-LabVMPowerShell -Vmid $vaultVmid -ScriptBlock $validateScript `
     -GuestUser $guestUser -GuestPassword $guestPass | Out-Null
 
 # ================================================================
@@ -178,7 +178,7 @@ Invoke-LabVMPowerShell -VMXPath $vaultVMX -ScriptBlock $validateScript `
 # ================================================================
 Write-Host "`n[Step 3] Configuring prerequisites..." -ForegroundColor Yellow
 
-Invoke-LabVMPowerShell -VMXPath $vaultVMX -GuestUser $guestUser -GuestPassword $guestPass -ScriptBlock @'
+Invoke-LabVMPowerShell -Vmid $vaultVmid -GuestUser $guestUser -GuestPassword $guestPass -ScriptBlock @'
 $ErrorActionPreference = 'SilentlyContinue'
 foreach ($svc in @('Spooler', 'WSearch', 'TabletInputService')) {
     $s = Get-Service -Name $svc -ErrorAction SilentlyContinue
@@ -271,7 +271,7 @@ Write-Host "Both installers complete." -ForegroundColor Green
 Stop-Transcript -ErrorAction SilentlyContinue | Out-Null
 "@
 
-$installResult = Invoke-LabVMPowerShell -VMXPath $vaultVMX -ScriptBlock $installBoth `
+$installResult = Invoke-LabVMPowerShell -Vmid $vaultVmid -ScriptBlock $installBoth `
     -GuestUser $guestUser -GuestPassword $guestPass -NoThrow
 
 if ($installResult.ExitCode -ne 0) {
@@ -284,7 +284,7 @@ if ($installResult.ExitCode -ne 0) {
         @{ Guest = 'C:\LabSetup\Logs\vault_install_transcript.log'; Host = "$logDir\transcript_$timestamp.log"; Label = 'transcript' }
     )) {
         try {
-            Copy-FileFromLabVM -VMXPath $vaultVMX `
+            Copy-FileFromLabVM -Vmid $vaultVmid `
                 -GuestPath $logInfo.Guest -HostPath $logInfo.Host `
                 -GuestUser $guestUser -GuestPassword $guestPass | Out-Null
             Write-Host "`n=== $($logInfo.Label) ===" -ForegroundColor Yellow
@@ -305,7 +305,7 @@ Write-Host "  [OK] Vault Server + PrivateArk Client installed" -ForegroundColor 
 # ================================================================
 Write-Host "`n[Step 5] Applying firewall fix and rebooting..." -ForegroundColor Yellow
 
-Invoke-LabVMPowerShell -VMXPath $vaultVMX -GuestUser $guestUser -GuestPassword $guestPass -ScriptBlock @'
+Invoke-LabVMPowerShell -Vmid $vaultVmid -GuestUser $guestUser -GuestPassword $guestPass -ScriptBlock @'
 $profiles = @(
     'HKLM:\SOFTWARE\Policies\Microsoft\WindowsFirewall\DomainProfile',
     'HKLM:\SOFTWARE\Policies\Microsoft\WindowsFirewall\StandardProfile',
@@ -329,9 +329,9 @@ if (-not (Get-NetFirewallRule -DisplayName $ruleName -ErrorAction SilentlyContin
 '@ | Out-Null
 
 Write-Host "  Rebooting VAULT01..." -ForegroundColor DarkGray
-Restart-LabVM -VMXPath $vaultVMX
+Restart-LabVM -Vmid $vaultVmid
 Start-Sleep -Seconds 45
-Wait-LabVMReady -VMXPath $vaultVMX -TimeoutSeconds 300
+Wait-LabVMReady -Vmid $vaultVmid -TimeoutSeconds 300
 Write-Host "  [OK] VAULT01 is back after reboot" -ForegroundColor Green
 
 Write-Host "`n$("=" * 60)" -ForegroundColor Green

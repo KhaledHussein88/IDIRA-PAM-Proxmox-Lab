@@ -9,15 +9,15 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
-Import-Module "$PSScriptRoot\..\Helpers\VMwareHelper.psm1" -Force
+Import-Module "$PSScriptRoot\..\Helpers\ProxmoxHelper.psm1" -Force
 Import-Module "$PSScriptRoot\..\Helpers\GuestHelper.psm1" -Force
 
 $Config = Import-PowerShellDataFile $ConfigPath
 $CyberArkConfig = Import-PowerShellDataFile "$PSScriptRoot\..\Config\CyberArkConfig.psd1"
-Initialize-VMwareHelper -Config $Config.VMware
+Initialize-ProxmoxHelper -Config $Config.Proxmox
 
 $deployedVMs = Import-Clixml "$PSScriptRoot\..\Config\DeployedVMs.xml"
-$dcVMX = $deployedVMs["DC01"]
+$dcVmid = $deployedVMs["DC01"]
 $dcVM = $Config.VMs | Where-Object { $_.Name -eq "DC01" }
 
 Write-Host "=" * 60 -ForegroundColor Cyan
@@ -37,7 +37,7 @@ Install-WindowsFeature -Name AD-Domain-Services, DNS, GPMC -IncludeManagementToo
 Write-Host "AD DS role installed"
 "@
 
-Invoke-LabVMPowerShell -VMXPath $dcVMX -ScriptBlock $installADDS `
+Invoke-LabVMPowerShell -Vmid $dcVmid -ScriptBlock $installADDS `
     -GuestUser $user -GuestPassword $pass
 
 Start-Sleep -Seconds 15
@@ -64,13 +64,13 @@ Install-ADDSForest ``
 Write-Host "Domain Controller promotion initiated"
 "@
 
-Invoke-LabVMPowerShell -VMXPath $dcVMX -ScriptBlock $promoteDC `
+Invoke-LabVMPowerShell -Vmid $dcVmid -ScriptBlock $promoteDC `
     -GuestUser $user -GuestPassword $pass
 
 # Wait for reboot after promotion
 Write-Host "Waiting for DC reboot after promotion..." -ForegroundColor Cyan
 Start-Sleep -Seconds 60
-Wait-LabVMReady -VMXPath $dcVMX -TimeoutSeconds 600
+Wait-LabVMReady -Vmid $dcVmid -TimeoutSeconds 600
 
 # Wait extra for AD services to start
 Start-Sleep -Seconds 120
@@ -163,14 +163,14 @@ Write-Host "DC post-configuration complete!"
 # Try with local credentials first (immediately after DC promotion)
 Write-Host "Attempting post-DC configuration (trying local credentials first)..." -ForegroundColor Cyan
 try {
-    Invoke-LabVMPowerShell -VMXPath $dcVMX -ScriptBlock $postDCConfig `
+    Invoke-LabVMPowerShell -Vmid $dcVmid -ScriptBlock $postDCConfig `
         -GuestUser $localUser -GuestPassword $localPass -ErrorAction Stop
     Write-Host "Post-DC configuration completed successfully" -ForegroundColor Green
 } catch {
     Write-Host "Local credentials failed, retrying with domain credentials after delay..." -ForegroundColor Yellow
     Start-Sleep -Seconds 60
     try {
-        Invoke-LabVMPowerShell -VMXPath $dcVMX -ScriptBlock $postDCConfig `
+        Invoke-LabVMPowerShell -Vmid $dcVmid -ScriptBlock $postDCConfig `
             -GuestUser $domainUser -GuestPassword $domainPass
         Write-Host "Post-DC configuration completed successfully with domain credentials" -ForegroundColor Green
     } catch {
@@ -180,11 +180,11 @@ try {
 }
 
 # Snapshot
-Stop-LabVM -VMXPath $dcVMX
+Stop-LabVM -Vmid $dcVmid
 Start-Sleep -Seconds 15
-New-LabVMSnapshot -VMXPath $dcVMX -SnapshotName "DC-Configured"
-Start-LabVM -VMXPath $dcVMX -NoGUI
-Wait-LabVMReady -VMXPath $dcVMX
+New-LabVMSnapshot -Vmid $dcVmid -SnapshotName "DC-Configured"
+Start-LabVM -Vmid $dcVmid
+Wait-LabVMReady -Vmid $dcVmid
 
 Write-Host "`n$("=" * 60)" -ForegroundColor Green
 Write-Host "Domain Controller DC01 fully configured!" -ForegroundColor Green

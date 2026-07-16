@@ -41,23 +41,22 @@ if (-not (Get-Command scp.exe -ErrorAction SilentlyContinue)) {
     throw "scp.exe not found. Enable Windows Optional Feature 'OpenSSH Client' in Settings."
 }
 
-Import-Module "$PSScriptRoot\..\Helpers\VMwareHelper.psm1" -Force
+Import-Module "$PSScriptRoot\..\Helpers\ProxmoxHelper.psm1" -Force
 
 $Config   = Import-PowerShellDataFile $ConfigPath
 $CAConfig = Import-PowerShellDataFile "$PSScriptRoot\..\Config\CyberArkConfig.psd1"
-Initialize-VMwareHelper -Config $Config.VMware
+Initialize-ProxmoxHelper -Config $Config.Proxmox
 
 $psmpVM = $Config.VMs | Where-Object { $_.Role -eq 'PSMP' -or $_.Role -contains 'PSMP' } | Select-Object -First 1
 if (-not $psmpVM) { throw "No VM with Role 'PSMP' found in LabConfig.psd1" }
 
-$psmpVMX   = Join-Path $Config.VMware.DefaultVMFolder "$($psmpVM.Name)\$($psmpVM.Name).vmx"
 $psmpIP    = $psmpVM.IPAddress
 $mediaBase = $Config.CyberArkMedia.BasePath
 $psmpSrc   = Join-Path $mediaBase $Config.CyberArkMedia.PSMPFolder
 $guestDir  = $CAConfig.PSMP.GuestInstallDir
 
-if (-not (Test-Path $psmpVMX)) {
-    throw "PSMP01 VMX not found at '$psmpVMX' - run 12-CreatePSMPVM.ps1 first"
+if (-not (Get-LabVMByName -VMName $psmpVM.Name)) {
+    throw "PSMP01 not found on Proxmox node $($Config.Proxmox.Node) - run 12-CreatePSMPVM.ps1 first"
 }
 
 $labKeyPath = Join-Path $PSScriptRoot "..\Config\psmp_lab_key"

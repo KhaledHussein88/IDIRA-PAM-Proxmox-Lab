@@ -46,11 +46,11 @@ if (-not (Get-Command scp.exe -ErrorAction SilentlyContinue)) {
     throw "scp.exe not found. Enable Windows Optional Feature 'OpenSSH Client' in Settings."
 }
 
-Import-Module "$PSScriptRoot\..\Helpers\VMwareHelper.psm1" -Force
+Import-Module "$PSScriptRoot\..\Helpers\ProxmoxHelper.psm1" -Force
 
 $Config   = Import-PowerShellDataFile $ConfigPath
 $CAConfig = Import-PowerShellDataFile "$PSScriptRoot\..\Config\CyberArkConfig.psd1"
-Initialize-VMwareHelper -Config $Config.VMware
+Initialize-ProxmoxHelper -Config $Config.Proxmox
 
 $allPTAVMs = @($Config.VMs | Where-Object { $_.Role -eq 'PTA' -or $_.Role -contains 'PTA' })
 if (-not $allPTAVMs) { throw "No VM with Role 'PTA' found in LabConfig.psd1" }
@@ -66,9 +66,8 @@ Write-Host "Installing PTA Secondary on: $($ptaVMs.Name -join ', ')" -Foreground
 Write-Host ("=" * 60) -ForegroundColor Cyan
 
 foreach ($vm in $ptaVMs) {
-    $vmx = Join-Path $Config.VMware.DefaultVMFolder "$($vm.Name)\$($vm.Name).vmx"
-    if (-not (Test-Path $vmx)) {
-        throw "$($vm.Name) VMX not found at '$vmx' - run 10-CreatePTAVM.ps1 first"
+    if (-not (Get-LabVMByName -VMName $vm.Name)) {
+        throw "$($vm.Name) not found on Proxmox node $($Config.Proxmox.Node) - run 10-CreatePTAVM.ps1 first"
     }
 }
 

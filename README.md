@@ -1,6 +1,8 @@
-# CyberArk Self-Hosted Lab — VMware Workstation
+# CyberArk Self-Hosted Lab — Proxmox VE
 
-Automated deployment of a full CyberArk self-hosted environment on VMware Workstation Pro using PowerShell. Builds Windows Server 2022 and Rocky Linux 9 VMs from scratch, promotes a domain controller, and installs Vault, PVWA, CPM, PSM, PTA, and PSMP — all unattended.
+Automated deployment of a full CyberArk self-hosted environment on Proxmox VE using PowerShell + the Proxmox REST API. Builds Windows Server 2022 and Rocky Linux 9 VMs from scratch, promotes a domain controller, and installs Vault, PVWA, CPM, PSM, PTA, and PSMP — all unattended.
+
+> **Porting status:** this repo was ported from an earlier VMware Workstation version. Everything Windows-side (base template, DC, Vault, PVWA, CPM, PSM, and the Windows-side halves of the PTA/PSMP install scripts) runs on Proxmox via the REST API + QEMU Guest Agent. **`10-CreatePTAVM.ps1` and `12-CreatePSMPVM.ps1` (the Rocky Linux VM *creation* scripts) still build VMs the VMware way** and have not been ported yet — installing PTA/PSMP onto an already-existing Linux VM (`11-InstallPTA-*.ps1`, `13-InstallPSMP.ps1`) works fine since that part is pure SSH.
 
 ---
 
@@ -15,7 +17,7 @@ Automated deployment of a full CyberArk self-hosted environment on VMware Workst
 | PTA02 | Privileged Threat Analytics (Secondary / DR) | 192.168.100.41 | 8 GB | 60 GB | Rocky Linux 9 |
 | PSMP01 | PSM for SSH Proxy | 192.168.100.50 | 4 GB | 40 GB | Rocky Linux 9 |
 
-**Network:** VMnet8 (NAT), subnet `192.168.100.0/24`  
+**Network:** Proxmox bridge `vmbr1` (isolated lab segment), subnet `192.168.100.0/24`  
 **Domain:** `cyberark.lab`  
 **PVWA:** `https://comp01.cyberark.lab/PasswordVault/v10/logon/cyberark`
 
@@ -29,16 +31,16 @@ Automated deployment of a full CyberArk self-hosted environment on VMware Workst
 
 ### Software (on the host machine)
 
-- **VMware Workstation Pro** 17 or later — vmrun.exe must be at the default path:  
-  `C:\Program Files (x86)\VMware\VMware Workstation\vmrun.exe`
-- **PowerShell 5.1** (built into Windows) — run as **Administrator**
+- **Proxmox VE** 8.x — a running node reachable over HTTPS from the machine running these scripts, plus an **API token** (Datacenter → Permissions → API Tokens) with VM admin rights on the target node/pool
+- **PowerShell 5.1** (built into Windows) or **PowerShell 7+** — run as **Administrator**
 - **Windows Server 2022 Evaluation ISO** — free download from Microsoft:  
   [https://www.microsoft.com/en-us/evalcenter/evaluate-windows-server-2022](https://www.microsoft.com/en-us/evalcenter/evaluate-windows-server-2022)  
-  Download the **64-bit ISO** edition. Place it at:  
-  `X:\VMWare\CyberArk-VMware-Lab\ISO\SERVER_EVAL_x64FRE_en-us.iso`  
-  *(path is configurable in `Config\LabConfig.psd1`)*
+  Download the **64-bit ISO** edition. Place it at the path configured in `Config\LabConfig.psd1` (`ISOs.WindowsServer`) — this is a local path on the automation host; the script uploads it to Proxmox storage automatically.
+- **virtio-win ISO** — provides the QEMU Guest Agent installer (Proxmox's equivalent of VMware Tools):  
+  [https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/stable-virtio/](https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/stable-virtio/)  
+  Configured as `ISOs.VirtioWin` in `LabConfig.psd1`.
 - **Rocky Linux 9 minimal ISO** — required for PTA01 and PSMP01 only:  
-  `X:\VMWare\CyberArk-VMware-Lab\ISO\Rocky-9.7-x86_64-minimal.iso`
+  configured as `ISOs.RockyLinux` in `LabConfig.psd1`
 
 ### CyberArk Installation Files
 
@@ -74,7 +76,7 @@ Full documentation for PAKeyGenerator:
 
 ### Host WinRM Configuration (required — one-time manual setup)
 
-`01-CreateBaseVM.ps1` connects to the template VM over WinRM to install VMware Tools. Before running the deployment, run the following commands **on the host machine as Administrator**:
+`01-CreateBaseVM.ps1` connects to the template VM over WinRM once Windows Setup finishes (the QEMU Guest Agent, installed from `virtio-win.iso` during first logon, is what tells the host the VM's IP address — WinRM itself is enabled by the unattended install, same as before). Before running the deployment, run the following commands **on the host machine as Administrator**:
 
 ```powershell
 # 1. Enable WinRM on the host
@@ -86,8 +88,8 @@ winrm quickconfig -q
 Set-Item WSMan:\localhost\Client\TrustedHosts -Value '*' -Force
 
 # Option B (specific IP): trust only the template VM's IP
-#   Boot the template VM from the ISO once, check the IP it receives via DHCP
-#   (visible in VMware or via ipconfig inside the VM), then use that IP here
+#   Once the guest agent reports the VM's IP (visible via the Proxmox UI's Summary
+#   tab, or Get-LabVMIPAddress), use that IP here
 Set-Item WSMan:\localhost\Client\TrustedHosts -Value '<template-vm-ip>' -Force
 ```
 
@@ -164,12 +166,19 @@ If you ever switch to a different CyberArk version and the installer wizard chan
 ## Configuration
 
 ### `Config\LabConfig.psd1`
-Main configuration — VM specs, network, domain, and media paths.
+Main configuration — Proxmox connection, VM specs, network, domain, and media paths.
 
 | Setting | Default | Description |
 |---|---|---|
-| `VMware.DefaultVMFolder` | `F:\VMs\CyberArk` | Where VM files are created |
-| `VMware.TemplateName` | `WS2022-Tmpl` | Name of the base template VM |
+| `Proxmox.ApiUrl` | `https://192.168.1.50:8006/api2/json` | Proxmox REST API endpoint |
+| `Proxmox.Node` | `pve` | Target Proxmox node name |
+| `Proxmox.TokenId` | `automation@pve!labtoken` | API token ID (`user@realm!tokenname`) |
+| `Proxmox.TokenSecret` | *(uuid)* | API token secret — from Datacenter → Permissions → API Tokens |
+| `Proxmox.DiskStorage` | `local-lvm` | Storage pool for VM disks |
+| `Proxmox.IsoStorage` | `local` | Storage pool for uploaded ISOs |
+| `Proxmox.Bridge` | `vmbr1` | Isolated bridge the lab VMs attach to |
+| `Proxmox.TemplateFolder` | `F:\LabBuild\Templates` | Local scratch folder for building the autounattend ISO |
+| `Proxmox.TemplateName` | `WS2022-Tmpl` | Name of the base template VM |
 | `Domain.Name` | `cyberark.lab` | AD domain FQDN |
 | `Domain.DomainAdminPass` | `Cyberark!Local2024` | Domain admin password |
 | `LocalAdmin.Password` | `Cyberark!Local2024` | Local admin password on all VMs |
@@ -234,16 +243,16 @@ Multiple steps can be combined:
 ## What Each Script Does
 
 ### `Scripts\01-CreateBaseVM.ps1` — Base Template VM
-- Creates a new VM (`WS2022-Tmpl`) in VMware Workstation
-- Generates an unattended install ISO using Windows IMAPI2 (no external tools needed)
+- Creates a new VM (`WS2022-Tmpl`) on Proxmox via the REST API (SATA disk + e1000 NIC, so Windows Setup needs no injected drivers)
+- Generates an unattended install ISO locally using Windows IMAPI2 (no external tools needed), then uploads it to Proxmox storage
 - Boots from the Windows Server 2022 ISO and performs a fully unattended OS install
-- Installs VMware Tools via WinRM
+- Installs QEMU Guest Agent from `virtio-win.iso` (mounted as a second CD-ROM) during first logon, then verifies it over WinRM
 - Sysprepped and powered off — ready to clone
 
 ### `Scripts\02-DeployVMs.ps1` — Deploy Lab VMs
-- Clones `WS2022-Tmpl` into DC01, VAULT01, and COMP01 as linked clones
+- Clones `WS2022-Tmpl` into DC01, VAULT01, and COMP01 via the Proxmox clone API
 - Configures each VM with static IP, hostname, and DNS via guest PowerShell
-- Saves VM paths to `Config\DeployedVMs.xml` for use by subsequent scripts
+- Saves VM ids to `Config\DeployedVMs.xml` for use by subsequent scripts
 
 ### `Scripts\04-DeployDC.ps1` — Domain Controller
 - Installs the AD DS role on DC01
@@ -285,6 +294,7 @@ Multiple steps can be combined:
 - Post-reboot stages: PostInstallation → Hardening → Registration with Vault
 
 ### `Scripts\10-CreatePTAVM.ps1` — Create PTA01 VM
+> **Not yet ported to Proxmox** — still builds the VM the VMware Workstation way. Needs a Proxmox-native rework (kickstart delivery + Linux QEMU Guest Agent) before use.
 - Creates a Rocky Linux 9 VM (PTA01) using a kickstart-based unattended install
 - Configures static IP `192.168.100.40`, SSH key pair for automation
 
@@ -313,12 +323,13 @@ Exposed as the **`PTACertificates`** feature of `Deploy-Optional.ps1`; also runn
 ### `Scripts\Configure-VaultSyslogToPTA.ps1` — Vault → PTA Syslog (session monitoring)
 Exposed as the **`VaultPTASyslog`** feature of `Deploy-Optional.ps1`; also runnable directly. Configures the complete Vault→PTA syslog chain so PSM session and Vault audit events reach PTA:
 - **PTA side** (via SSH): sets `syslog_inbound` to a plain-TCP listener on 11514 (drops the same-port TLS entry) and `enable_client_verification=false`, then restarts `appmgr` so the unsecured listener binds
-- **Vault side** (via vmrun): adds the `AllowNonStandardFWAddresses` rule to `dbparm.ini [MAIN]` (the Vault's hardened firewall blocks its own outbound syslog without it) and writes the `[SYSLOG]` section (`Syslog\PTA.xsl`, PTA IP/port/protocol, message-code filter), then restarts the Vault
+- **Vault side** (via QEMU Guest Agent): adds the `AllowNonStandardFWAddresses` rule to `dbparm.ini [MAIN]` (the Vault's hardened firewall blocks its own outbound syslog without it) and writes the `[SYSLOG]` section (`Syslog\PTA.xsl`, PTA IP/port/protocol, message-code filter), then restarts the Vault
 - Verifies `Test-NetConnection` Vault→PTA succeeds; backs up both config files first
 - Defaults to `11514/TCP` (unsecured, lab). For a secured channel use TLS + a trusted connection
 - Usage: `.\Deploy-Optional.ps1 -Feature VaultPTASyslog` (or `-SyslogPort 11514 -SyslogProtocol TCP`)
 
 ### `Scripts\12-CreatePSMPVM.ps1` — Create PSMP01 VM
+> **Not yet ported to Proxmox** — still builds the VM the VMware Workstation way, same caveat as `10-CreatePTAVM.ps1`.
 - Creates a Rocky Linux 9 VM (PSMP01) using a kickstart-based unattended install
 - Configures static IP `192.168.100.50`, SSH key pair for automation
 
@@ -389,11 +400,12 @@ Destroys all lab VMs and frees disk space. The base template is preserved by def
 .\Scripts\Teardown.ps1 -Force -IncludeTemplate
 ```
 
-If VMs fail to start after a host reboot or crash, stale VMware lock files may need clearing:
+If VMs fail to start after a Proxmox node reboot or crash, check for locked disk images or a stale HA/replication state via the Proxmox UI (**Datacenter → node → task log**), or from the CLI:
 
-```powershell
-# Find and remove stale lock files across all VMs
-Get-ChildItem "F:\VMs\CyberArk" -Recurse -Filter "*.lck" | Remove-Item -Recurse -Force
+```bash
+# On the Proxmox node - check VM lock state
+qm list
+qm unlock <vmid>   # only if 'qm list' shows a stuck lock
 ```
 
 ---
@@ -418,10 +430,10 @@ Get-ChildItem "F:\VMs\CyberArk" -Recurse -Filter "*.lck" | Remove-Item -Recurse 
 ```
 CyberArk-VMware-Lab\
 ├── Config\
-│   ├── LabConfig.psd1          # VM, network, domain settings
+│   ├── LabConfig.psd1          # Proxmox connection, VM, network, domain settings
 │   └── CyberArkConfig.psd1     # CyberArk component settings
 ├── Helpers\
-│   ├── VMwareHelper.psm1       # vmrun wrapper, VM lifecycle functions
+│   ├── ProxmoxHelper.psm1      # Proxmox REST API wrapper, VM lifecycle + QEMU Guest Agent functions
 │   ├── GuestHelper.psm1        # Guest file copy, WinRM helpers
 │   ├── RemotingHelper.psm1     # PowerShell remoting helpers
 │   ├── CyberArkHelper.psm1     # CyberArk service/credential helpers
@@ -437,18 +449,19 @@ CyberArk-VMware-Lab\
 │   ├── 07-InstallPVWA.ps1
 │   ├── 08-InstallCPM.ps1
 │   ├── 09-InstallPSM.ps1
-│   ├── 10-CreatePTAVM.ps1
+│   ├── 10-CreatePTAVM.ps1        # not yet ported - see note above
 │   ├── 11-InstallPTA-Primary.ps1
 │   ├── 11-InstallPTA-Secondary.ps1
 │   ├── Configure-PTACertificates.ps1
 │   ├── Configure-VaultSyslogToPTA.ps1
 │   ├── README-PTA-DR.md          # PTA Disaster Recovery guide
-│   ├── 12-CreatePSMPVM.ps1
+│   ├── 12-CreatePSMPVM.ps1        # not yet ported - see note above
 │   ├── 13-InstallPSMP.ps1
 │   └── Teardown.ps1
 ├── Templates\
 │   └── unattend-base.xml       # Windows unattended install template
 ├── Installers\                 # CyberArk media — not included, see Prerequisites
+├── Setup-Lab.ps1               # Interactive config wizard (Proxmox connection, ISOs, network)
 ├── Deploy-Lab.ps1              # Master orchestrator (base lab)
 └── Deploy-Optional.ps1         # Optional opt-in features (AD/LDAP/reconcile)
 ```
@@ -458,8 +471,9 @@ CyberArk-VMware-Lab\
 ## Notes
 
 - **Deployment time:** ~2–3 hours for base lab; ~3–4 hours for full lab including PTA and PSMP
-- **Host RAM:** 16 GB minimum for base lab; 32 GB recommended for full lab. Add a second PTA (PTA02, 8 GB) only when testing DR.
+- **Host RAM:** 16 GB minimum for base lab; 32 GB recommended for full lab. Add a second PTA (PTA02, 8 GB) only when testing DR. (Applies to the Proxmox node, not the machine running these scripts.)
 - **Re-runnable:** Every script checks for existing state and skips completed steps, so individual scripts are safe to re-run after a partial failure. **Exception:** the PTA DR wizards (`minimalPrepwiz.sh` / `setupPrimary.sh`) must be run once — see the DR notes above.
 - **CyberArk version:** Tested with CyberArk v14/v15 component packages
-- **VMnet8 subnet:** Must be configured as `192.168.100.0/24` in VMware Virtual Network Editor before deployment. Without this, the host cannot reach guest VMs over TCP.
+- **Proxmox bridge:** `vmbr1` (or whatever you set `Proxmox.Bridge` to) should be an isolated bridge with no physical uplink, dedicated to the lab network `192.168.100.0/24` — keep it off your management/home network.
 - **PTA DR:** Full Disaster Recovery walkthrough and troubleshooting in [Scripts/README-PTA-DR.md](Scripts/README-PTA-DR.md).
+- **Known gap:** `10-CreatePTAVM.ps1` and `12-CreatePSMPVM.ps1` still create VMs the VMware Workstation way (hand-rolled VMX + `vmrun`) and have not been ported to the Proxmox API yet.

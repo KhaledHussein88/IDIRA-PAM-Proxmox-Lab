@@ -20,7 +20,7 @@ function New-CyberArkCredFile {
     #>
     [CmdletBinding()]
     param(
-        [Parameter(Mandatory)][string]$VMXPath,
+        [Parameter(Mandatory)][int]$Vmid,
         [Parameter(Mandatory)][string]$GuestUser,
         [Parameter(Mandatory)][string]$GuestPassword,
 
@@ -68,7 +68,7 @@ if (Test-Path '$OutputFilePath') {
 }
 "@
 
-    Invoke-LabVMPowerShell -VMXPath $VMXPath -ScriptBlock $script `
+    Invoke-LabVMPowerShell -Vmid $Vmid -ScriptBlock $script `
         -GuestUser $GuestUser -GuestPassword $GuestPassword
 }
 
@@ -83,7 +83,7 @@ function New-CyberArkDomainServiceAccounts {
     #>
     [CmdletBinding()]
     param(
-        [Parameter(Mandatory)][string]$VMXPath,    # DC01 vmx path
+        [Parameter(Mandatory)][int]$Vmid,    # DC01 vmx path
         [Parameter(Mandatory)][string]$GuestUser,
         [Parameter(Mandatory)][string]$GuestPassword,
         [Parameter(Mandatory)][hashtable]$CAConfig,
@@ -122,7 +122,7 @@ foreach (`$acct in `$accounts) {
 }
 "@
 
-    Invoke-LabVMPowerShell -VMXPath $VMXPath -ScriptBlock $script `
+    Invoke-LabVMPowerShell -Vmid $Vmid -ScriptBlock $script `
         -GuestUser $GuestUser -GuestPassword $GuestPassword
 }
 
@@ -174,7 +174,7 @@ function Get-CyberArkServiceStatus {
     #>
     [CmdletBinding()]
     param(
-        [Parameter(Mandatory)][string]$VMXPath,
+        [Parameter(Mandatory)][int]$Vmid,
         [Parameter(Mandatory)][string]$GuestUser,
         [Parameter(Mandatory)][string]$GuestPassword,
         [ValidateSet("Vault","CPM","PVWA","PSM","All")]
@@ -205,7 +205,7 @@ if (`$svcs) {
 }
 "@
 
-    Invoke-LabVMPowerShell -VMXPath $VMXPath -ScriptBlock $script `
+    Invoke-LabVMPowerShell -Vmid $Vmid -ScriptBlock $script `
         -GuestUser $GuestUser -GuestPassword $GuestPassword
 }
 
