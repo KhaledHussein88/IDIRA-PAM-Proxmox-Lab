@@ -13,6 +13,15 @@
         IgnoreTlsErrors = $true         # set $false once you have a real/internal CA cert on PVE
         TemplateFolder  = "F:\LabBuild\Templates"   # local scratch dir for autounattend ISO staging
         TemplateName    = "WS2022-Tmpl"
+
+        # SSH access to the node itself (distinct from the API token) - only needed by
+        # 10-CreatePTAVM.ps1 / 12-CreatePSMPVM.ps1 to stage vmlinuz/initrd for the
+        # kickstart direct-kernel-boot flow. Requires passwordless root SSH (key-based)
+        # to the node, or set SshKeyPath to a specific private key.
+        SshHost      = "192.168.1.50"
+        SshUser      = "root"
+        SshKeyPath   = ""               # optional, e.g. "$env:USERPROFILE\.ssh\id_ed25519"
+        PxebootPath  = "/var/lib/vz/pxeboot"   # scratch dir on the node for staged kernel/initrd
     }
 
     # === ISO Paths (local paths on the machine running the automation scripts) ===

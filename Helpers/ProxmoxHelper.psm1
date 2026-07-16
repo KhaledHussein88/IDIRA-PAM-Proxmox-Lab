@@ -383,6 +383,176 @@ function Remove-AllLabVMSnapshots {
     Write-Host "  VM $Vmid`: $($snaps.Count) snapshot(s) removed" -ForegroundColor Green
 }
 
+function Send-ProxmoxNodeFile {
+    <#
+    .SYNOPSIS
+        SCP a local file to a path on the Proxmox node's own filesystem.
+        Used to stage the vmlinuz/initrd extracted from an install ISO so they can be
+        referenced by a VM's 'args' config for direct kernel boot (kickstart automation).
+    .NOTES
+        Requires SSH reachability to the node (Proxmox.SshHost/SshUser/SshKeyPath in config) -
+        distinct from the API token, since this touches the node's filesystem, not the API.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$LocalPath,
+        [Parameter(Mandatory)][string]$RemotePath,
+        [switch]$CreateRemoteDir
+    )
+
+    $sshHost = $Script:ProxmoxConfig.SshHost
+    if (-not $sshHost) { throw "Proxmox.SshHost is not set in config - required for staging kickstart boot files." }
+    $sshUser = if ($Script:ProxmoxConfig.SshUser) { $Script:ProxmoxConfig.SshUser } else { "root" }
+    $sshOpts = @()
+    if ($Script:ProxmoxConfig.SshKeyPath) { $sshOpts += @("-i", $Script:ProxmoxConfig.SshKeyPath) }
+    $sshOpts += @("-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=NUL")
+
+    if ($CreateRemoteDir) {
+        $remoteDirUnix = ($RemotePath -replace '\\', '/')
+        $remoteDirUnix = $remoteDirUnix.Substring(0, $remoteDirUnix.LastIndexOf('/'))
+        & ssh.exe @sshOpts "$sshUser@$sshHost" "mkdir -p '$remoteDirUnix'" 2>&1 | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "Failed to create remote directory '$remoteDirUnix' on $sshHost" }
+    }
+
+    & scp.exe @sshOpts $LocalPath "${sshUser}@${sshHost}:${RemotePath}" 2>&1 | Out-Null
+    if ($LASTEXITCODE -ne 0) {
+        throw "scp to Proxmox node failed (exit $LASTEXITCODE): $LocalPath -> ${sshHost}:${RemotePath}"
+    }
+}
+
+function Invoke-ProxmoxNodeSSH {
+    <#
+    .SYNOPSIS
+        Run a shell command on the Proxmox node itself via SSH (not the API).
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$Command,
+        [switch]$NoThrow
+    )
+
+    $sshHost = $Script:ProxmoxConfig.SshHost
+    if (-not $sshHost) { throw "Proxmox.SshHost is not set in config." }
+    $sshUser = if ($Script:ProxmoxConfig.SshUser) { $Script:ProxmoxConfig.SshUser } else { "root" }
+    $sshOpts = @()
+    if ($Script:ProxmoxConfig.SshKeyPath) { $sshOpts += @("-i", $Script:ProxmoxConfig.SshKeyPath) }
+    $sshOpts += @("-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=NUL")
+
+    $output = & ssh.exe @sshOpts "$sshUser@$sshHost" $Command 2>&1
+    $exit = $LASTEXITCODE
+    if ($exit -ne 0 -and -not $NoThrow) {
+        throw "SSH command failed on Proxmox node (exit $exit): $Command`n$output"
+    }
+    return @{ ExitCode = $exit; Output = $output }
+}
+
+function Set-LabVMBootArgs {
+    <#
+    .SYNOPSIS
+        Set the VM's raw qemu 'args' (e.g. direct kernel boot: -kernel/-initrd/-append).
+        Used to drive a headless kickstart install without any GUI/keystroke interaction.
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][int]$Vmid, [Parameter(Mandatory)][string]$BootArgs)
+
+    $node = $Script:ProxmoxConfig.Node
+    Invoke-ProxmoxAPI -Method PUT -Path "/nodes/$node/qemu/$Vmid/config" -Body @{ args = $BootArgs } | Out-Null
+}
+
+function Clear-LabVMBootArgs {
+    <#
+    .SYNOPSIS
+        Remove the VM's 'args' override so it boots normally (BIOS -> disk bootloader)
+        on its next start. Call this after a direct-kernel-boot kickstart install completes,
+        or every restart would just re-run the installer kernel again.
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][int]$Vmid)
+
+    $node = $Script:ProxmoxConfig.Node
+    Invoke-ProxmoxAPI -Method PUT -Path "/nodes/$node/qemu/$Vmid/config" -Body @{ delete = "args" } | Out-Null
+}
+
+function Get-LabVMPowerState {
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][int]$Vmid)
+
+    $node = $Script:ProxmoxConfig.Node
+    (Invoke-ProxmoxAPI -Method GET -Path "/nodes/$node/qemu/$Vmid/status/current").data.status
+}
+
+function Wait-LabVMStopped {
+    <#
+    .SYNOPSIS
+        Poll until the VM reaches 'stopped' state. Used to detect that a kickstart
+        install has finished (kickstart ends with 'poweroff' instead of 'reboot',
+        specifically so this is detectable without needing a guest agent).
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][int]$Vmid, [int]$TimeoutSeconds = 3600, [int]$PollSeconds = 15)
+
+    $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
+    while ((Get-Date) -lt $deadline) {
+        if ((Get-LabVMPowerState -Vmid $Vmid) -eq 'stopped') { return $true }
+        Start-Sleep -Seconds $PollSeconds
+    }
+    throw "VM $Vmid did not power off within $TimeoutSeconds seconds (kickstart may have failed - check the console)"
+}
+
+function New-LabLinuxVM {
+    <#
+    .SYNOPSIS
+        Create a Linux VM for kickstart-based install: virtio-scsi disk + virtio NIC
+        (Rocky/RHEL 9's installer initrd has these drivers built in, so no injection
+        needed - unlike the Windows SATA/e1000 path). ide2 = install ISO, ide3 = kickstart ISO.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory)][string]$VMName,
+        [int]$CPUs = 2,
+        [int]$MemoryMB = 4096,
+        [int]$DiskGB = 40,
+        [string]$Bridge,
+        [Parameter(Mandatory)][string]$InstallIsoVolId,
+        [Parameter(Mandatory)][string]$KickstartIsoVolId,
+        [string]$GuestOSType = "l26"
+    )
+
+    $existing = Get-LabVMByName -VMName $VMName
+    if ($existing) {
+        Write-Warning "VM '$VMName' already exists (vmid $($existing.vmid)) - skipping creation"
+        return [int]$existing.vmid
+    }
+
+    $node       = $Script:ProxmoxConfig.Node
+    $vmid       = Get-NextVmid
+    $bridgeName = if ($Bridge) { $Bridge } else { $Script:ProxmoxConfig.Bridge }
+    $diskStore  = $Script:ProxmoxConfig.DiskStorage
+
+    Write-Host "Creating Linux VM '$VMName' (vmid $vmid) on node $node..." -ForegroundColor Cyan
+
+    $body = @{
+        vmid   = $vmid
+        name   = $VMName
+        cores  = $CPUs
+        memory = $MemoryMB
+        ostype = $GuestOSType
+        agent  = "1"
+        scsihw = "virtio-scsi-pci"
+        scsi0  = "$diskStore`:$DiskGB"
+        net0   = "virtio,bridge=$bridgeName"
+        ide2   = "$InstallIsoVolId,media=cdrom"
+        ide3   = "$KickstartIsoVolId,media=cdrom"
+        boot   = "order=scsi0"
+    }
+
+    $result = Invoke-ProxmoxAPI -Method POST -Path "/nodes/$node/qemu" -Body $body
+    if ($result.data) { Wait-ProxmoxTask -Upid $result.data -TimeoutSeconds 120 }
+
+    Write-Host "  Created VM $vmid" -ForegroundColor Green
+    return [int]$vmid
+}
+
 function Remove-LabVM {
     <#
     .SYNOPSIS

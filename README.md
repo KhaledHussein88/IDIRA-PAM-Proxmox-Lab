@@ -2,7 +2,7 @@
 
 Automated deployment of a full CyberArk self-hosted environment on Proxmox VE using PowerShell + the Proxmox REST API. Builds Windows Server 2022 and Rocky Linux 9 VMs from scratch, promotes a domain controller, and installs Vault, PVWA, CPM, PSM, PTA, and PSMP — all unattended.
 
-> **Porting status:** this repo was ported from an earlier VMware Workstation version. Everything Windows-side (base template, DC, Vault, PVWA, CPM, PSM, and the Windows-side halves of the PTA/PSMP install scripts) runs on Proxmox via the REST API + QEMU Guest Agent. **`10-CreatePTAVM.ps1` and `12-CreatePSMPVM.ps1` (the Rocky Linux VM *creation* scripts) still build VMs the VMware way** and have not been ported yet — installing PTA/PSMP onto an already-existing Linux VM (`11-InstallPTA-*.ps1`, `13-InstallPSMP.ps1`) works fine since that part is pure SSH.
+> **Porting status:** this repo was ported from an earlier VMware Workstation version to Proxmox VE, including the Rocky Linux VM creation scripts (`10-CreatePTAVM.ps1`, `12-CreatePSMPVM.ps1`), which now use QEMU direct kernel boot for a fully headless kickstart install instead of VMware's GUI keystroke injection. See the [Direct Kernel Boot Prerequisites](#direct-kernel-boot-prerequisites-pta--psmp) section below for the one extra piece of setup this needs (SSH access to the Proxmox node itself).
 
 ---
 
@@ -95,6 +95,21 @@ Set-Item WSMan:\localhost\Client\TrustedHosts -Value '<template-vm-ip>' -Force
 
 WinRM on the **guest VMs** is configured automatically by the unattended install (`unattend-base.xml` runs `Enable-PSRemoting` and `winrm quickconfig` on first boot) — no manual steps required inside any VM.
 
+### Direct Kernel Boot Prerequisites (PTA / PSMP)
+
+`10-CreatePTAVM.ps1` and `12-CreatePSMPVM.ps1` drive their Rocky Linux kickstart installs via QEMU's direct kernel boot (`-kernel`/`-initrd`/`-append`) — this is what lets the install run fully headless, with no console/keystroke interaction needed. It requires **SSH access to the Proxmox node itself** (separate from the API token), since the scripts extract `vmlinuz`/`initrd.img` from the Rocky Linux ISO and stage them on the node's filesystem before pointing the VM at them.
+
+Set these in `Config\LabConfig.psd1` under `Proxmox`:
+
+| Setting | Default | Description |
+|---|---|---|
+| `Proxmox.SshHost` | `192.168.1.50` | Proxmox node's IP/hostname for SSH (usually the same host as `ApiUrl`) |
+| `Proxmox.SshUser` | `root` | SSH user on the node |
+| `Proxmox.SshKeyPath` | *(empty)* | Path to a private key, if not using the default SSH agent/config |
+| `Proxmox.PxebootPath` | `/var/lib/vz/pxeboot` | Scratch directory on the node for staged kernel/initrd files |
+
+Passwordless (key-based) root SSH to the node is the simplest setup — add your automation host's public key to the node's `/root/.ssh/authorized_keys` once, the same way you'd set up any other SSH automation target.
+
 ### CyberArk Installer Files
 
 You need a valid CyberArk license and installer package (v14+). Place files under `Installers\` with this exact structure:
@@ -179,6 +194,8 @@ Main configuration — Proxmox connection, VM specs, network, domain, and media 
 | `Proxmox.Bridge` | `vmbr1` | Isolated bridge the lab VMs attach to |
 | `Proxmox.TemplateFolder` | `F:\LabBuild\Templates` | Local scratch folder for building the autounattend ISO |
 | `Proxmox.TemplateName` | `WS2022-Tmpl` | Name of the base template VM |
+| `Proxmox.SshHost` | `192.168.1.50` | Node SSH access — see [Direct Kernel Boot Prerequisites](#direct-kernel-boot-prerequisites-pta--psmp) |
+| `Proxmox.PxebootPath` | `/var/lib/vz/pxeboot` | Node-side scratch dir for staged kickstart kernel/initrd |
 | `Domain.Name` | `cyberark.lab` | AD domain FQDN |
 | `Domain.DomainAdminPass` | `Cyberark!Local2024` | Domain admin password |
 | `LocalAdmin.Password` | `Cyberark!Local2024` | Local admin password on all VMs |
@@ -294,8 +311,8 @@ Multiple steps can be combined:
 - Post-reboot stages: PostInstallation → Hardening → Registration with Vault
 
 ### `Scripts\10-CreatePTAVM.ps1` — Create PTA01 VM
-> **Not yet ported to Proxmox** — still builds the VM the VMware Workstation way. Needs a Proxmox-native rework (kickstart delivery + Linux QEMU Guest Agent) before use.
-- Creates a Rocky Linux 9 VM (PTA01) using a kickstart-based unattended install
+- Creates a Rocky Linux 9 VM on Proxmox (virtio-scsi disk + virtio NIC) using a kickstart-based unattended install
+- Boots via QEMU direct kernel boot (`-kernel`/`-initrd`/`-append inst.ks=cdrom`) — fully headless, no console interaction needed
 - Configures static IP `192.168.100.40`, SSH key pair for automation
 
 ### `Scripts\11-InstallPTA-Primary.ps1` — Install PTA Primary
@@ -329,8 +346,8 @@ Exposed as the **`VaultPTASyslog`** feature of `Deploy-Optional.ps1`; also runna
 - Usage: `.\Deploy-Optional.ps1 -Feature VaultPTASyslog` (or `-SyslogPort 11514 -SyslogProtocol TCP`)
 
 ### `Scripts\12-CreatePSMPVM.ps1` — Create PSMP01 VM
-> **Not yet ported to Proxmox** — still builds the VM the VMware Workstation way, same caveat as `10-CreatePTAVM.ps1`.
-- Creates a Rocky Linux 9 VM (PSMP01) using a kickstart-based unattended install
+- Creates a Rocky Linux 9 VM on Proxmox (virtio-scsi disk + virtio NIC) using a kickstart-based unattended install
+- Boots via QEMU direct kernel boot, same headless approach as `10-CreatePTAVM.ps1`
 - Configures static IP `192.168.100.50`, SSH key pair for automation
 
 ### `Scripts\13-InstallPSMP.ps1` — Install PSMP
@@ -449,13 +466,13 @@ CyberArk-VMware-Lab\
 │   ├── 07-InstallPVWA.ps1
 │   ├── 08-InstallCPM.ps1
 │   ├── 09-InstallPSM.ps1
-│   ├── 10-CreatePTAVM.ps1        # not yet ported - see note above
+│   ├── 10-CreatePTAVM.ps1
 │   ├── 11-InstallPTA-Primary.ps1
 │   ├── 11-InstallPTA-Secondary.ps1
 │   ├── Configure-PTACertificates.ps1
 │   ├── Configure-VaultSyslogToPTA.ps1
 │   ├── README-PTA-DR.md          # PTA Disaster Recovery guide
-│   ├── 12-CreatePSMPVM.ps1        # not yet ported - see note above
+│   ├── 12-CreatePSMPVM.ps1
 │   ├── 13-InstallPSMP.ps1
 │   └── Teardown.ps1
 ├── Templates\
@@ -476,4 +493,3 @@ CyberArk-VMware-Lab\
 - **CyberArk version:** Tested with CyberArk v14/v15 component packages
 - **Proxmox bridge:** `vmbr1` (or whatever you set `Proxmox.Bridge` to) should be an isolated bridge with no physical uplink, dedicated to the lab network `192.168.100.0/24` — keep it off your management/home network.
 - **PTA DR:** Full Disaster Recovery walkthrough and troubleshooting in [Scripts/README-PTA-DR.md](Scripts/README-PTA-DR.md).
-- **Known gap:** `10-CreatePTAVM.ps1` and `12-CreatePSMPVM.ps1` still create VMs the VMware Workstation way (hand-rolled VMX + `vmrun`) and have not been ported to the Proxmox API yet.
