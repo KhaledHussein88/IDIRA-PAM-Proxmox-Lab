@@ -1,6 +1,6 @@
-# CyberArk Self-Hosted Lab — Proxmox VE
+# Idira PAM Self-Hosted Lab — Proxmox VE
 
-Automated deployment of a full CyberArk self-hosted environment on Proxmox VE using PowerShell + the Proxmox REST API. Builds Windows Server 2022 and Rocky Linux 9 VMs from scratch, promotes a domain controller, and installs Vault, PVWA, CPM, PSM, PTA, and PSMP — all unattended.
+Automated deployment of a full Idira PAM self-hosted environment on Proxmox VE using PowerShell + the Proxmox REST API. Builds Windows Server 2022 and Rocky Linux 9 VMs from scratch, promotes a domain controller, and installs Vault, PVWA, CPM, PSM, PTA, and PSMP — all unattended.
 
 > **Porting status:** this repo was ported from an earlier VMware Workstation version to Proxmox VE, including the Rocky Linux VM creation scripts (`10-CreatePTAVM.ps1`, `12-CreatePSMPVM.ps1`), which now use QEMU direct kernel boot for a fully headless kickstart install instead of VMware's GUI keystroke injection. See the [Direct Kernel Boot Prerequisites](#direct-kernel-boot-prerequisites-pta--psmp) section below for the one extra piece of setup this needs (SSH access to the Proxmox node itself).
 
@@ -42,9 +42,9 @@ Automated deployment of a full CyberArk self-hosted environment on Proxmox VE us
 - **Rocky Linux 9 minimal ISO** — required for PTA01 and PSMP01 only:  
   configured as `ISOs.RockyLinux` in `LabConfig.psd1`
 
-### CyberArk Installation Files
+### Idira PAM Installation Files
 
-CyberArk installers require a valid partner or customer account. Download from the **CyberArk Marketplace**:  
+Idira installers require a valid partner or customer account. Download from the **Idira PAM Marketplace**:  
 [https://marketplace.cyberark.com](https://marketplace.cyberark.com)
 
 Download the **Self-Hosted PAM** package for your version (v14 or v15). The zip contains separate installer folders for Vault, PVWA, CPM, and PSM — extract them into `Installers\` following the folder structure shown below.
