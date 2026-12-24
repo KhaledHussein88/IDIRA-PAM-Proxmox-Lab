@@ -333,12 +333,26 @@ function Stop-LabVM {
 }
 
 function Restart-LabVM {
+    <#
+    .SYNOPSIS
+        Gracefully reboot a VM; use -Hard only for an unresponsive guest.
+    .DESCRIPTION
+        Allow Windows servicing and domain changes to finish during shutdown.
+        A failed graceful reboot is reported to the caller, never retried as a
+        hard reset. Callers should still wait for guest-agent readiness afterward.
+    #>
     [CmdletBinding()]
-    param([Parameter(Mandatory)][int]$Vmid)
+    param([Parameter(Mandatory)][int]$Vmid, [switch]$Hard)
 
-    $node = $Script:ProxmoxConfig.Node
-    $result = Invoke-ProxmoxAPI -Method POST -Path "/nodes/$node/qemu/$Vmid/status/reset"
-    if ($result.data) { Wait-ProxmoxTask -Upid $result.data -TimeoutSeconds 120 }
+    $node   = $Script:ProxmoxConfig.Node
+    $action = if ($Hard) { 'reset' } else { 'reboot' }
+    $body   = if ($Hard) { $null } else { @{ timeout = 300 } }
+    # Leave time for the Proxmox task to report its result after shutdown.
+    $taskTimeout = if ($Hard) { 120 } else { 360 }
+
+    $result = Invoke-ProxmoxAPI -Method POST -Path "/nodes/$node/qemu/$Vmid/status/$action" -Body $body
+    if (-not $result.data) { throw "Proxmox $action for VM $Vmid returned no task UPID" }
+    Wait-ProxmoxTask -Upid $result.data -TimeoutSeconds $taskTimeout
 }
 
 function New-LabVMSnapshot {
