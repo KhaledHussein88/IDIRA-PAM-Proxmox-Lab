@@ -402,6 +402,18 @@ To pair a Primary + Secondary PTA with MongoDB replication, follow [Scripts/READ
 
 ---
 
+## Reboot behavior and regression tests
+
+`Restart-LabVM` now uses Proxmox's graceful reboot endpoint by default. It allows up to 300 seconds for the guest to shut down and waits for the Proxmox task result. The deployment scripts continue to wait for guest-agent readiness after reboot. A failed graceful reboot stops the current deployment step; it never automatically triggers a hard reset. For recovery of an unresponsive lab VM only, use `Restart-LabVM -Vmid <vmid> -Hard` after initializing the helper.
+
+Run the restart regression tests from the repository root in Windows PowerShell 5.1 or PowerShell 7+:
+
+```powershell
+.\Tests\Restart-LabVM.Regression.ps1
+```
+
+The tests stub REST calls and use a dummy configuration; no Proxmox host, credentials, or running VM is required.
+
 ## Teardown
 
 Destroys all lab VMs and frees disk space. The base template is preserved by default.

@@ -3,6 +3,14 @@
 All notable changes to this project are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versioning is [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+- `Restart-LabVM` now requests a graceful Proxmox reboot by default, preserving pending Windows servicing and domain-join changes. Hard reset requires explicit `-Hard`; a failed reboot stops the deployment rather than falling back to a reset.
+
+### Added
+- Offline restart regression tests in `Tests/Restart-LabVM.Regression.ps1`.
+
 ## [2.0.0] - 2026-07-17
 
 ### Changed
